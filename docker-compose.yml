@@ -1,0 +1,46 @@
+# Local stack to test the strata_monitor integration through the HA UI.
+#
+#   docker compose up --build
+#
+# Then open http://localhost:8123, finish onboarding, and add an integration:
+#   Settings -> Devices & Services -> Add Integration -> "Strata Monitor"
+# Use  http://mock-strata:8080  as the URL (127.0.0.1 will NOT reach the
+# mock from inside the HA container).
+#
+# HA runs as non-root uid 500 on macOS; `user: root` plus a writable named
+# /config volume keeps .storage persistence working.
+services:
+  mock-strata:
+    image: python:3.12-slim
+    command: ["python", "/mock/server.py"]
+    working_dir: /mock
+    environment:
+      PORT: "8080"
+      STRATA_MODEL: "strata-7b-q4_k_m"
+      STRATA_BACKEND: "vulkan"
+    volumes:
+      - ./mock:/mock:ro
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  homeassistant:
+    image: homeassistant/home-assistant:2026.12.2
+    user: root
+    depends_on:
+      - mock-strata
+    ports:
+      - "8123:8123"
+    environment:
+      TZ: "UTC"
+    volumes:
+      - ha-config:/config
+      - ./custom_components/strata_monitor:/config/custom_components/strata_monitor:ro
+
+volumes:
+  ha-config:
