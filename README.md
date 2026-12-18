@@ -18,19 +18,27 @@ external dependencies.
 
 ## Sensors
 
-| Sensor | Source | Description |
+| Sensor (entity ID suffix) | Source | Description |
 | --- | --- | --- |
-| `sensor.strata_monitor_model` | `/props` | Model currently loaded |
-| `sensor.strata_monitor_backend` | `/props` | Inference backend / engine |
-| `sensor.strata_monitor_uptime` | `/status` | Server uptime (seconds) |
-| `sensor.strata_monitor_requests` | `/status` | Total inference requests served |
-| `sensor.strata_monitor_tokens` | `/metrics` | Total tokens generated |
-| `sensor.strata_monitor_token_speed` | `/status`/`/metrics` | Tokens per second (generation rate) |
-| `sensor.strata_monitor_active_slots` | `/slots` | Slots currently processing |
-| `sensor.strata_monitor_context_fill` | `/slots` | Context fill percentage |
-| `sensor.strata_monitor_gpu_load` | `/metrics` | GPU load (%) |
-| `sensor.strata_monitor_vram_used` | `/metrics` | VRAM used |
-| `binary_sensor.strata_monitor_connection` | `/health` | Whether Strata is reachable and healthy |
+| `model` | `/props` | Model currently loaded |
+| `backend` | `/props` | Inference backend / engine |
+| `uptime` | `/status`, `/metrics` | Server uptime (diagnostic) |
+| `tokens_per_second` | `/status`, `/metrics` | Current generation rate (token/s) |
+| `tokens_generated_total` | `/metrics` | Total tokens generated (diagnostic) |
+| `requests_total` | `/status` | Total inference requests served (diagnostic) |
+| `active_slots` | `/slots` | Slots currently processing |
+| `context_fill_percent` | `/slots` | Context fill percentage |
+| `gpu_load_percent` | `/metrics` | GPU load (%) |
+| `vram_used` | `/metrics` | VRAM used |
+| `vram_total` | `/metrics` | Total VRAM |
+| `gpu_temperature` | `/metrics` | GPU temperature (°C) |
+| `gpu_power` | `/metrics` | GPU power draw (W) |
+| `connection` | `/health` | `connected` or `unreachable` (diagnostic) |
+
+Full entity IDs are `sensor.strata_monitor_<suffix>`, e.g.
+`sensor.strata_monitor_tokens_per_second`. Sensors in the diagnostic category
+(uptime, token/request totals, backend, connection) are hidden by default —
+enable their entities to see them.
 
 Sensors that cannot find their value in Strata's response simply stay `unknown`
 rather than erroring — Strata's JSON schemas vary between versions.
@@ -95,7 +103,7 @@ custom_components/strata_monitor/
 ├── config_flow.py     # UI configuration + connectivity validation
 ├── const.py           # constants, endpoints, metric names
 ├── coordinator.py     # DataUpdateCoordinator polling all endpoints
-├── sensor.py          # sensor & binary sensor entities
+├── sensor.py          # sensor entities (all 14 telemetry sensors)
 ├── parser.py          # defensive JSON / Prometheus parsers
 ├── manifest.json      # HACS/HA metadata
 ├── strings.json
