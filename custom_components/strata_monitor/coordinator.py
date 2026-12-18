@@ -57,11 +57,17 @@ class StrataDataUpdateCoordinator(DataUpdateCoordinator[StrataData]):
         return timedelta(seconds=max(entry.data.get(CONF_SCAN_INTERVAL, 30), 10))
 
     async def async_config_entry_first_refresh(self) -> None:
-        """Run the first refresh, tolerating a server that isn't up yet."""
+        """Run the first refresh, tolerating a server that isn't up yet.
+
+        The base implementation raises ConfigEntryNotReady when the very
+        first refresh fails; we swallow that so the entry still loads (with
+        sensors reporting "unknown") and the coordinator keeps polling in
+        the background until Strata comes up.
+        """
         try:
-            await self._async_update_data()
-        except UpdateFailed:
-            pass
+            await super().async_config_entry_first_refresh()
+        except ConfigEntryNotReady:
+            LOGGER.warning("Strata server is unreachable at startup; will keep retrying")
 
     async def _async_update_data(self) -> StrataData:
         """Fetch all Strata endpoints concurrently and merge the results."""
