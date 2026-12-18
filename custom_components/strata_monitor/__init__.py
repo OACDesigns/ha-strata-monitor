@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
@@ -10,7 +12,8 @@ from .coordinator import StrataDataUpdateCoordinator
 
 PLATFORMS: list[str] = ["sensor"]
 
-type StrataConfigEntry = ConfigEntry[StrataDataUpdateCoordinator]
+if TYPE_CHECKING:
+    StrataConfigEntry = ConfigEntry[StrataDataUpdateCoordinator]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: StrataConfigEntry) -> bool:
