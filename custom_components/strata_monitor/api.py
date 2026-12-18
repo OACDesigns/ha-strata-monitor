@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
 import aiohttp
-
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
     ENDPOINT_HEALTH,
@@ -117,8 +116,6 @@ class StrataApi:
 
     async def gather(self) -> dict[str, Any]:
         """Fetch all endpoints concurrently, mapping endpoint name -> payload."""
-        import asyncio
-
         names = {
             "health": self.async_get_health,
             "props": self.async_get_props,
