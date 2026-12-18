@@ -1,0 +1,67 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Strata",
+        "description": "Enter the URL of your local Strata server. If Strata is exposed beyond localhost, add the API key from STRATA_TELEMETRY_KEY or STRATA_API_KEY.",
+        "data": {
+          "url": "Strata server URL",
+          "api_key": "API key (optional)",
+          "scan_interval": "Poll interval in seconds"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to the Strata server. Check the URL and that Strata is running."
+    },
+    "abort": {
+      "already_configured": "This Strata URL is already configured."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "model": {
+        "name": "Model"
+      },
+      "backend": {
+        "name": "Backend"
+      },
+      "uptime": {
+        "name": "Uptime"
+      },
+      "tokens_per_second": {
+        "name": "Token generation rate"
+      },
+      "tokens_generated_total": {
+        "name": "Tokens generated"
+      },
+      "requests_total": {
+        "name": "Requests processed"
+      },
+      "active_slots": {
+        "name": "Active slots"
+      },
+      "context_fill_percent": {
+        "name": "Context fill"
+      },
+      "gpu_load_percent": {
+        "name": "GPU load"
+      },
+      "vram_used": {
+        "name": "VRAM used"
+      },
+      "vram_total": {
+        "name": "VRAM total"
+      },
+      "gpu_temperature": {
+        "name": "GPU temperature"
+      },
+      "gpu_power": {
+        "name": "GPU power"
+      },
+      "connection": {
+        "name": "Connection status"
+      }
+    }
+  }
+}
