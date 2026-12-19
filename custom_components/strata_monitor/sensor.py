@@ -18,6 +18,7 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from . import migrate_legacy_unique_ids
 from .const import DOMAIN
 from .coordinator import StrataData, StrataDataUpdateCoordinator
 
@@ -39,8 +40,12 @@ async def async_setup_entry(
     """Set up Strata sensors from a config entry."""
     coordinator: StrataDataUpdateCoordinator = entry.runtime_data
 
+    # Entries created before unique ids were scoped per config entry still
+    # carry the old global ids; re-key them so several servers can coexist.
+    migrate_legacy_unique_ids(hass, entry, "sensor", (d.key for d in SENSOR_TYPES))
+
     entities: list[StrataSensor] = [
-        StrataSensor(coordinator, description) for description in SENSOR_TYPES
+        StrataSensor(coordinator, entry.entry_id, description) for description in SENSOR_TYPES
     ]
 
     async_add_entities(entities)
@@ -257,10 +262,17 @@ class StrataSensor(CoordinatorEntity[StrataDataUpdateCoordinator], SensorEntity)
 
     entity_description: StrataSensorEntityDescription
 
-    def __init__(self, coordinator: StrataDataUpdateCoordinator, description: StrataSensorEntityDescription) -> None:
+    def __init__(
+        self,
+        coordinator: StrataDataUpdateCoordinator,
+        entry_id: str,
+        description: StrataSensorEntityDescription,
+    ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
-        self._attr_unique_id = f"{DOMAIN}-{description.key}"
+        # Scoped to this config entry so several Strata servers can
+        # coexist without colliding on unique ids.
+        self._attr_unique_id = f"{DOMAIN}-{entry_id}-{description.key}"
         self._attr_has_entity_name = True
         # All of the entry's entities hang off the one Strata server device.
         self._attr_device_info = coordinator.device_info
