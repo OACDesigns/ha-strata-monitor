@@ -182,3 +182,9 @@ custom_components/strata_monitor/
 ├── strings.json
 └── translations/en.json
 ```
+
+## License
+
+This project is licensed under the MIT License — see the [LICENSE](LICENSE)
+file for details. It is compatible with the upstream Strata project, which is
+also MIT-licensed.
