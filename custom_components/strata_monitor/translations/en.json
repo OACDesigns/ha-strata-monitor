@@ -19,6 +19,26 @@
       "already_configured": "This Strata URL is already configured."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Reconfigure Strata",
+        "description": "Change the server URL, API key or poll interval. The new values are validated against the server before they are saved; the integration reloads afterwards.",
+        "data": {
+          "url": "Strata server URL",
+          "api_key": "API key (optional)",
+          "scan_interval": "Poll interval in seconds"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to the Strata server. Check the URL and that Strata is running.",
+      "invalid_auth": "Strata rejected the API key. Check the key configured on the server (STRATA_API_KEY or STRATA_TELEMETRY_KEY)."
+    },
+    "abort": {
+      "already_configured": "Another Strata entry already uses this URL."
+    }
+  },
   "entity": {
     "sensor": {
       "model": {

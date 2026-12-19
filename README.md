@@ -21,6 +21,10 @@ its telemetry as HA sensors.
   context window size, and a connection-health diagnostic.
 - **One device in the UI** — every entity hangs off a single
   *Strata @ &lt;host&gt;* device, so one server reads as one device.
+- **Multiple servers** — add the integration more than once (one config
+  entry per server); each entry gets its own device and its own entities.
+- **Reconfigure** — change the URL, API key or poll interval of an existing
+  entry after setup; the new values are validated against the server first.
 
 All data is polled from Strata's local HTTP API on your LAN. No cloud, no
 external dependencies.
@@ -127,6 +131,24 @@ Copy `custom_components/strata_monitor/` into your Home Assistant
 | URL | `http://127.0.0.1:8080` | Base URL of the Strata server |
 | API key | *(empty)* | Bearer token, if the server is key-gated |
 | Scan interval | 30 s | How often to poll (min 10 s) |
+
+### Reconfiguring
+
+To change the URL, API key or poll interval of an existing entry, go to
+**Settings → Devices & Services**, open the Strata entry and choose
+**Reconfigure**. The form is prefilled with the current values; whatever you
+submit is probed against the server before it is saved, so a typo'd URL or a
+wrong key is rejected with a clear error instead of leaving the entry polling
+a dead endpoint. On success the entry reloads and the coordinator picks up
+the new values immediately. Pointing an entry at a URL another entry already
+uses is rejected — each server gets exactly one entry.
+
+### Multiple Strata servers
+
+Add the integration once per server (**Settings → Devices & Services → Add
+Integration → Strata Monitor**). Each config entry is a separate server:
+separate device, separate entities, separate poll interval. Entity unique
+ids are scoped per entry, so two servers never fight over the same entity.
 
 ## Local testing
 
