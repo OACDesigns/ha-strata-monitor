@@ -23,8 +23,13 @@ its telemetry as HA sensors.
   *Strata @ &lt;host&gt;* device, so one server reads as one device.
 - **Multiple servers** — add the integration more than once (one config
   entry per server); each entry gets its own device and its own entities.
-- **Reconfigure** — change the URL, API key or poll interval of an existing
-  entry after setup; the new values are validated against the server first.
+- **Reconfigure** — change the URL, API key, poll interval or cost-tracking
+  settings of an existing entry after setup; the new values are validated
+  against the server first.
+- **Cost tracking** — optional energy and cost sensors: the integration
+  integrates the GPU's power draw into kWh and, given a price, turns that
+  into money (a fixed price per kWh, or a price sensor from elsewhere in
+  Home Assistant).
 
 All data is polled from Strata's local HTTP API on your LAN. No cloud, no
 external dependencies.
@@ -58,6 +63,9 @@ tell a bad key apart from an unreachable server.
 | `gpu_temp` | `devices[0].temp` | GPU temperature (°C) |
 | `gpu_power` | `devices[0].power` | GPU power draw (W) |
 | `ram_used` | `ram.used` | System RAM used |
+| `gpu_energy_used` | *(computed)* | Energy accrued from the GPU power reading (kWh) |
+| `total_cost` | *(computed)* | Cost accrued while a price is configured |
+| `cost_per_100k_tokens` | *(computed)* | Average cost per 100k tokens (see [Cost tracking](#cost-tracking)) |
 | `connection` | *(coordinator)* | `connected` or `unreachable` (diagnostic) |
 
 Diagnostic sensors (hidden by default — enable their entities to see them):
@@ -131,17 +139,21 @@ Copy `custom_components/strata_monitor/` into your Home Assistant
 | URL | `http://127.0.0.1:8080` | Base URL of the Strata server |
 | API key | *(empty)* | Bearer token, if the server is key-gated |
 | Scan interval | 30 s | How often to poll (min 10 s) |
+| Price per kWh | *(empty)* | Fixed electricity price for cost tracking |
+| Price sensor | *(empty)* | A sensor whose state is the price per kWh; wins over the fixed price |
+| Currency | `EUR` | ISO code the cost sensors report in |
 
 ### Reconfiguring
 
-To change the URL, API key or poll interval of an existing entry, go to
-**Settings → Devices & Services**, open the Strata entry and choose
-**Reconfigure**. The form is prefilled with the current values; whatever you
-submit is probed against the server before it is saved, so a typo'd URL or a
-wrong key is rejected with a clear error instead of leaving the entry polling
-a dead endpoint. On success the entry reloads and the coordinator picks up
-the new values immediately. Pointing an entry at a URL another entry already
-uses is rejected — each server gets exactly one entry.
+To change the URL, API key, poll interval or cost-tracking settings of an
+existing entry, go to **Settings → Devices & Services**, open the Strata
+entry and choose **Reconfigure**. The form is prefilled with the current
+values; whatever you submit is probed against the server before it is
+saved, so a typo'd URL or a wrong key is rejected with a clear error
+instead of leaving the entry polling a dead endpoint. On success the entry
+reloads and the coordinator picks up the new values immediately. Pointing
+an entry at a URL another entry already uses is rejected — each server
+gets exactly one entry.
 
 ### Multiple Strata servers
 
@@ -149,6 +161,38 @@ Add the integration once per server (**Settings → Devices & Services → Add
 Integration → Strata Monitor**). Each config entry is a separate server:
 separate device, separate entities, separate poll interval. Entity unique
 ids are scoped per entry, so two servers never fight over the same entity.
+
+## Cost tracking
+
+Strata itself reports no energy or cost figures — the telemetry snapshot
+carries GPU power and lifetime token counters, not money. Strata Monitor
+computes the rest, per config entry, from what it already polls:
+
+- **Energy** — between each successful poll, the GPU's power reading is
+  integrated over the elapsed time (W·s → kWh) and added to a running
+  total. If a poll fails, the reading is missing, or the server rejects
+  the key, the accumulator re-bases instead of integrating across a gap
+  it knows nothing about.
+- **Price** — set either a fixed **price per kWh** or a **price sensor**:
+  any sensor in Home Assistant whose state is the current price per kWh
+  (an electricity tariff sensor, a utility-meter helper, a template). The
+  price sensor wins when both are configured, and its state is followed
+  live, so cost keeps up with price changes between polls. A price sensor
+  that is unavailable, unknown or negative counts as "no price right now".
+- **Cost** — energy × price, accrued only while a price is known.
+  `Total cost` is the running monetary total; `Cost per 100k tokens`
+  divides the accrued cost by the tokens processed over the *same* window
+  (counted from the server's prompt + output token counters), so the
+  figure is an honest average you can compare against paid API pricing,
+  which is quoted per 1M (or 100k) tokens.
+- **Currency** — the monetary sensors report in the entry's currency code
+  (default `EUR`, upper-cased on submit); the energy sensor is always kWh.
+
+Both totals are integration-side accumulators: they start at zero when
+the entry loads and reset again on every restart, because Strata keeps no
+lifetime energy figure to resume from. Without any price configured, the
+energy sensor still accumulates while the two cost sensors stay `unknown`
+— set a price and they pick up from the energy already counted.
 
 ## Local testing
 

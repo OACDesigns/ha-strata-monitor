@@ -51,8 +51,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: StrataConfigEntry) -> bo
 
     entry.runtime_data = coordinator
 
+    # Stop price-entity tracking when the entry unloads.
+    entry.async_on_unload(coordinator.async_shutdown)
+
     # Reconfigure flows rewrite the entry's data (url / api key / poll
-    # interval); reload the entry so the coordinator picks up the change.
+    # interval / pricing); reload the entry so the coordinator picks up
+    # the change.
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
