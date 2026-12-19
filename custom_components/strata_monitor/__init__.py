@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from .const import DOMAIN
 from .coordinator import StrataDataUpdateCoordinator
 
-PLATFORMS: list[str] = ["sensor"]
+PLATFORMS: list[str] = ["sensor", "binary_sensor"]
 
 if TYPE_CHECKING:
     StrataConfigEntry = ConfigEntry[StrataDataUpdateCoordinator]

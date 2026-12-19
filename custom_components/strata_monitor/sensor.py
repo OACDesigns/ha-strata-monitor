@@ -21,6 +21,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import StrataData, StrataDataUpdateCoordinator
 
+_MIB = 1024 * 1024
+
 
 @dataclass(frozen=True, kw_only=True)
 class StrataSensorEntityDescription(SensorEntityDescription):
@@ -45,30 +47,163 @@ async def async_setup_entry(
 
 
 SENSOR_TYPES: tuple[StrataSensorEntityDescription, ...] = (
+    # -- model ----------------------------------------------------------
     StrataSensorEntityDescription(
-        key="uptime",
-        translation_key="uptime",
-        device_class=SensorDeviceClass.DURATION,
-        native_unit_of_measurement="s",
-        suggested_display_precision=0,
-        value_fn=lambda data: data.uptime,
-        entity_category=EntityCategory.DIAGNOSTIC,
+        key="model",
+        translation_key="model",
+        value_fn=lambda data: data.model,
     ),
     StrataSensorEntityDescription(
-        key="tokens_per_second",
-        translation_key="tokens_per_second",
+        key="context_window",
+        translation_key="context_window",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement="tokens",
+        value_fn=lambda data: data.context_window,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    # -- throughput -----------------------------------------------------
+    StrataSensorEntityDescription(
+        key="decode_rate",
+        translation_key="decode_rate",
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement="token/s",
         suggested_display_precision=1,
-        value_fn=lambda data: data.tokens_per_second,
+        value_fn=lambda data: data.decode_rate,
     ),
     StrataSensorEntityDescription(
-        key="tokens_generated_total",
-        translation_key="tokens_generated_total",
-        state_class=SensorStateClass.TOTAL_INCREASING,
-        value_fn=lambda data: data.tokens_generated_total,
+        key="prefill_rate",
+        translation_key="prefill_rate",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement="token/s",
+        suggested_display_precision=1,
+        value_fn=lambda data: data.prefill_rate,
+    ),
+    # -- work in flight ---------------------------------------------------
+    StrataSensorEntityDescription(
+        key="active_requests",
+        translation_key="active_requests",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: data.active_requests,
+    ),
+    StrataSensorEntityDescription(
+        key="queued_requests",
+        translation_key="queued_requests",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: data.queued_requests,
+    ),
+    StrataSensorEntityDescription(
+        key="waiting_requests",
+        translation_key="waiting_requests",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: data.waiting_requests,
+    ),
+    StrataSensorEntityDescription(
+        key="occupied_slots",
+        translation_key="occupied_slots",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: data.occupied_slots,
+    ),
+    StrataSensorEntityDescription(
+        key="slots_total",
+        translation_key="slots_total",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: data.slots_total,
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
+    StrataSensorEntityDescription(
+        key="max_queue",
+        translation_key="max_queue",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: data.max_queue,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    StrataSensorEntityDescription(
+        key="oldest_queue",
+        translation_key="oldest_queue",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement="s",
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value_fn=lambda data: data.oldest_queue_s,
+    ),
+    StrataSensorEntityDescription(
+        key="admission_rejected",
+        translation_key="admission_rejected",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=lambda data: data.admission_rejected,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    StrataSensorEntityDescription(
+        key="queue_timeouts",
+        translation_key="queue_timeouts",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=lambda data: data.queue_timeouts,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    # -- hardware ---------------------------------------------------------
+    StrataSensorEntityDescription(
+        key="gpu_name",
+        translation_key="gpu_name",
+        value_fn=lambda data: data.gpu_name,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    StrataSensorEntityDescription(
+        key="gpu_util",
+        translation_key="gpu_util",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement="%",
+        suggested_display_precision=1,
+        value_fn=lambda data: data.gpu_util,
+    ),
+    StrataSensorEntityDescription(
+        key="vram_used",
+        translation_key="vram_used",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement="MB",
+        suggested_display_precision=0,
+        value_fn=lambda data: data.vram_used_bytes / _MIB if data.vram_used_bytes is not None else None,
+    ),
+    StrataSensorEntityDescription(
+        key="vram_total",
+        translation_key="vram_total",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement="MB",
+        suggested_display_precision=0,
+        value_fn=lambda data: data.vram_total_bytes / _MIB if data.vram_total_bytes is not None else None,
+    ),
+    StrataSensorEntityDescription(
+        key="gpu_temp",
+        translation_key="gpu_temp",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement="°C",
+        suggested_display_precision=1,
+        value_fn=lambda data: data.gpu_temp_c,
+    ),
+    StrataSensorEntityDescription(
+        key="gpu_power",
+        translation_key="gpu_power",
+        device_class=SensorDeviceClass.POWER,
+        native_unit_of_measurement="W",
+        suggested_display_precision=1,
+        value_fn=lambda data: data.gpu_power_w,
+    ),
+    StrataSensorEntityDescription(
+        key="ram_used",
+        translation_key="ram_used",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement="MB",
+        suggested_display_precision=0,
+        value_fn=lambda data: data.ram_used_bytes / _MIB if data.ram_used_bytes is not None else None,
+    ),
+    StrataSensorEntityDescription(
+        key="ram_total",
+        translation_key="ram_total",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement="MB",
+        suggested_display_precision=0,
+        value_fn=lambda data: data.ram_total_bytes / _MIB if data.ram_total_bytes is not None else None,
+    ),
+    # -- lifetime totals ---------------------------------------------------
     StrataSensorEntityDescription(
         key="requests_total",
         translation_key="requests_total",
@@ -77,74 +212,41 @@ SENSOR_TYPES: tuple[StrataSensorEntityDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
     StrataSensorEntityDescription(
-        key="active_slots",
-        translation_key="active_slots",
-        state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: data.active_slots,
+        key="prompt_tokens_total",
+        translation_key="prompt_tokens_total",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=lambda data: data.prompt_tokens_total,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     StrataSensorEntityDescription(
-        key="context_fill_percent",
-        translation_key="context_fill_percent",
-        state_class=SensorStateClass.MEASUREMENT,
-        native_unit_of_measurement="%",
-        suggested_display_precision=1,
-        value_fn=lambda data: data.context_fill_percent,
+        key="output_tokens_total",
+        translation_key="output_tokens_total",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=lambda data: data.output_tokens_total,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
+    # -- instance ----------------------------------------------------------
     StrataSensorEntityDescription(
-        key="gpu_load_percent",
-        translation_key="gpu_load_percent",
-        state_class=SensorStateClass.MEASUREMENT,
-        native_unit_of_measurement="%",
-        suggested_display_precision=1,
-        value_fn=lambda data: data.gpu_load_percent,
-    ),
-    StrataSensorEntityDescription(
-        key="vram_used",
-        translation_key="vram_used",
-        device_class=SensorDeviceClass.DATA_SIZE,
-        native_unit_of_measurement="MB",
+        key="uptime",
+        translation_key="uptime",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement="s",
         suggested_display_precision=0,
-        value_fn=lambda data: (data.vram_used_bytes or 0) / (1024 * 1024),
+        value_fn=lambda data: data.uptime_s,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     StrataSensorEntityDescription(
-        key="vram_total",
-        translation_key="vram_total",
-        device_class=SensorDeviceClass.DATA_SIZE,
-        native_unit_of_measurement="MB",
-        suggested_display_precision=0,
-        value_fn=lambda data: (data.vram_total_bytes / (1024 * 1024)) if data.vram_total_bytes is not None else None,
-    ),
-    StrataSensorEntityDescription(
-        key="gpu_temperature",
-        translation_key="gpu_temperature",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement="°C",
-        suggested_display_precision=1,
-        value_fn=lambda data: data.gpu_temperature_celsius,
-    ),
-    StrataSensorEntityDescription(
-        key="gpu_power",
-        translation_key="gpu_power",
-        device_class=SensorDeviceClass.POWER,
-        native_unit_of_measurement="W",
-        suggested_display_precision=1,
-        value_fn=lambda data: data.gpu_power_watts,
-    ),
-    StrataSensorEntityDescription(
-        key="model",
-        translation_key="model",
-        value_fn=lambda data: data.model,
-    ),
-    StrataSensorEntityDescription(
-        key="backend",
-        translation_key="backend",
-        value_fn=lambda data: data.backend,
+        key="server_state",
+        translation_key="server_state",
+        value_fn=lambda data: data.server_state,
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
     StrataSensorEntityDescription(
         key="connection",
         translation_key="connection",
-        value_fn=lambda data: "connected" if data.connected else "unreachable",
+        # The state comes from the coordinator itself (see StrataSensor),
+        # so it also reports failures where the snapshot is absent.
+        value_fn=lambda data: None,
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
 )
@@ -169,6 +271,10 @@ class StrataSensor(CoordinatorEntity[StrataDataUpdateCoordinator], SensorEntity)
     @property
     def native_value(self) -> Any:
         """Return the state from the latest Strata snapshot."""
+        # The connection diagnostic reflects the coordinator's last poll
+        # outcome, including failures (where no snapshot exists).
+        if self.entity_description.key == "connection":
+            return "connected" if self.coordinator.last_update_success else "unreachable"
         if self.coordinator.data is None:
             return None
         return self.entity_description.value_fn(self.coordinator.data)

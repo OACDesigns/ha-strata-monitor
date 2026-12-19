@@ -1,188 +1,150 @@
-"""Parsing helpers that normalise Strata telemetry into a flat data dict.
+"""Parsing of Strata's /v1/telemetry snapshot into flat sensor fields.
 
-Strata's JSON schemas are not formally documented, so every extractor is
-defensive: unknown or missing keys yield None and never raise.
+The snapshot is the versioned telemetry contract (schema_version 1) served
+by Strata (Niko1221/Strata):
+
+    {
+      "schema_version": 1, "source": "server-v1", "sampled_at": <epoch s>,
+      "instance": {"boot_time": <epoch s>, "server": "strata",
+                   "id": ..., "state": "ready"|"draining"},
+      "model": {"id": ..., "loaded": bool, "context": <tokens>, "vision": {...}},
+      "work": {"active": int, "queued": int, "waiting": int,
+               "occupied_slots": int, "slots_effective": int,
+               "slots_requested": int, "max_queue": int, "oldest_queue_s": s,
+               "admission_rejected": int, "queue_timeouts": int,
+               "slots": [...], "requests": [...]},
+      "rates": {"answer_tok_s": tok/s, "prefill_tok_s": tok/s,
+                "answer_window_s": s, "output_tokens_server_counter": int},
+      "devices": [{"name": str, "util": %, "mem_used": bytes,
+                   "mem_total": bytes, "temp": degC, "power": W,
+                   "power_limit": W, "pcie_...": ...}, ...],
+      "ram": {"used": bytes, "total": bytes},
+      "totals": {"since": epoch s, "requests": int, "prompt_tokens": int,
+                 "output_tokens": int},
+      ...
+    }
+
+Schemas vary between Strata versions, so every extractor is defensive:
+missing or unexpected values yield None and never raise.
 """
 
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any
 
 LOGGER = logging.getLogger(__name__)
 
-# Matches Prometheus exposition lines like:
-#   strata_token_generation_per_second{slot="0"} 12.34
-_PROM_LINE = re.compile(
-    r"^(?P<name>[a-zA-Z_:][a-zA-Z0-9_:]*)\s*(?:\{(?P<labels>[^}]*)\})?\s+(?P<value>[-+]?[0-9.eE+-]+(?:\s+(?:"
-    r"NaN|[-+]?Inf(?:inity)?"
-    r"))?)$"
-)
-
 
 def _num(value: Any) -> float | None:
-    """Coerce a JSON value to float, or None."""
+    """Coerce a JSON value to float, or None (bools and junk included)."""
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
         return float(value)
-    if isinstance(value, str):
-        try:
-            return float(value)
-        except ValueError:
-            return None
     return None
 
 
-def _first(d: dict[str, Any], *keys: str) -> Any:
-    """Return the first present (non-None) value among candidate keys."""
-    for key in keys:
-        val = d.get(key)
-        if val is not None:
-            return val
+def _int(value: Any) -> int | None:
+    """Coerce a JSON value to int, or None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
     return None
 
 
-def parse_props(props: dict[str, Any] | None) -> dict[str, Any]:
-    """Extract model/backend info from /props."""
-    out: dict[str, Any] = {}
-    if not isinstance(props, dict):
-        return out
-
-    model = _first(
-        props,
-        "model",
-        "model_name",
-        "model_path",
-        "model_id",
-    )
-    if isinstance(model, dict):  # nested object, e.g. {"name": ..., "path": ...}
-        model = _first(model, "name", "path", "id", "file")
-    if model is not None:
-        out["model"] = str(model)
-
-    backend = _first(props, "backend", "engine", "inference_engine")
-    if backend is not None:
-        out["backend"] = str(backend)
-
-    return out
+def _text(value: Any) -> str | None:
+    """Coerce a JSON value to a non-empty string, or None."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
 
 
-def parse_status(status: dict[str, Any] | None) -> dict[str, Any]:
-    """Extract uptime / request / throughput counters from /status."""
-    out: dict[str, Any] = {}
-    if not isinstance(status, dict):
-        return out
-
-    # Uptime: seconds since server start.
-    uptime = _first(status, "uptime", "uptime_seconds", "server_uptime", "uptime_secs")
-    if uptime is None:
-        started = _first(status, "started_at", "start_time", "started")
-        if isinstance(started, (int, float)):
-            import time
-
-            out["uptime"] = max(time.time() - float(started), 0.0)
-    else:
-        out["uptime"] = _num(uptime)
-
-    # Request totals.
-    total = _first(status, "requests_total", "total_requests", "request_count", "num_requests")
-    if total is not None:
-        out["requests_total"] = _num(total)
-
-    # Throughput (tokens/sec), if exposed as a scalar.
-    tps = _first(status, "tokens_per_second", "token_speed", "tps", "generation_speed")
-    if tps is not None:
-        out["tokens_per_second"] = _num(tps)
-
-    return out
+def _bool(value: Any) -> bool | None:
+    """Coerce a JSON value to bool, or None."""
+    if isinstance(value, bool):
+        return value
+    return None
 
 
-def parse_slots(slots: dict[str, Any] | list[Any] | None) -> dict[str, Any]:
-    """Summarise /slots into aggregate state.
+def _obj(value: Any) -> dict[str, Any]:
+    """Return value as a dict, or an empty dict for anything else."""
+    return value if isinstance(value, dict) else {}
 
-    Looks for the slot currently processing and reports context fill.
+
+def _list(value: Any) -> list[Any]:
+    """Return value as a list, or an empty list for anything else."""
+    return value if isinstance(value, list) else []
+
+
+def parse_telemetry(snapshot: dict[str, Any] | None) -> dict[str, Any]:
+    """Map a /v1/telemetry snapshot onto flat StrataData fields.
+
+    Returns a dict keyed by StrataData field names; absent keys simply
+    keep their dataclass default (None), which surfaces as "unknown".
     """
-    out: dict[str, Any] = {}
-    if isinstance(slots, list):
-        slot_list = slots
-    elif isinstance(slots, dict):
-        slot_list = _first(slots, "slots", "slot_states", "states")
-        if isinstance(slot_list, list):
-            pass
-        else:
-            return out
-    else:
-        return out
+    if not isinstance(snapshot, dict):
+        return {}
 
-    active = 0
-    max_fill = None
-    for slot in slot_list:
-        if not isinstance(slot, dict):
-            continue
-        state = _first(slot, "state", "status", "processing")
-        if isinstance(state, bool) and state:
-            active += 1
-        elif isinstance(state, str) and state.lower() in ("processing", "active", "generating", "busy"):
-            active += 1
-        fill = _first(slot, "context_fill", "context_percent", "ctx_used", "n_ctx_used")
-        fill_num = _num(fill)
-        if fill_num is not None and (max_fill is None or fill_num > max_fill):
-            max_fill = fill_num
+    instance = _obj(snapshot.get("instance"))
+    model = _obj(snapshot.get("model"))
+    work = _obj(snapshot.get("work"))
+    rates = _obj(snapshot.get("rates"))
+    ram = _obj(snapshot.get("ram"))
+    totals = _obj(snapshot.get("totals"))
 
-    if active:
-        out["active_slots"] = float(active)
-    if max_fill is not None:
-        out["context_fill_percent"] = max_fill
+    # The first GPU row is the card the server reports for itself; on a
+    # single-GPU box normalize_legacy synthesises it from the aggregate
+    # fields, so devices[0] is always the main card when one exists.
+    devices = _list(snapshot.get("devices"))
+    gpu = _obj(devices[0]) if devices else {}
 
-    return out
+    # Uptime: the snapshot's sample time minus the server's boot time.
+    # Both are epoch seconds; guard against a missing/nonsensical pair.
+    sampled_at = _num(snapshot.get("sampled_at"))
+    boot_time = _num(instance.get("boot_time"))
+    uptime = None
+    if sampled_at is not None and boot_time is not None:
+        delta = sampled_at - boot_time
+        if delta >= 0:
+            uptime = delta
 
-
-def parse_health(health: dict[str, Any] | None) -> dict[str, Any]:
-    """Extract simple readiness flags from /health."""
-    out: dict[str, Any] = {}
-    if not isinstance(health, dict):
-        return out
-
-    status = _first(health, "status", "state", "ok")
-    if isinstance(status, bool):
-        out["healthy"] = status
-    elif isinstance(status, str):
-        out["healthy"] = status.lower() in ("ok", "healthy", "ready", "up")
-    return out
-
-
-def parse_prometheus(text: str | None) -> dict[str, float]:
-    """Parse Prometheus text exposition into {metric_name: value}.
-
-    Only the last-seen value per metric name is kept (ignores labels),
-    which is sufficient for single-GPU single-model Strata instances.
-    """
-    out: dict[str, float] = {}
-    if not text:
-        return out
-    for line in text.splitlines():
-        if line.startswith("#"):
-            continue
-        match = _PROM_LINE.match(line)
-        if not match:
-            continue
-        name = match.group("name")
-        raw = match.group("value")
-        try:
-            value = float(raw)
-        except ValueError:
-            continue
-        if value != value or value in (float("inf"), float("-inf")):  # NaN / Inf
-            continue
-        out[name] = value
-    return out
-
-
-def prom_value(metrics: dict[str, float], *names: str) -> float | None:
-    """Look up the first present metric from a list of candidate names."""
-    for name in names:
-        if name in metrics:
-            return metrics[name]
-    return None
+    return {
+        # Model
+        "model": _text(model.get("id")),
+        "model_loaded": _bool(model.get("loaded")),
+        "context_window": _int(model.get("context")),
+        # Rates
+        "decode_rate": _num(rates.get("answer_tok_s")),
+        "prefill_rate": _num(rates.get("prefill_tok_s")),
+        # Work in flight
+        "active_requests": _int(work.get("active")),
+        "queued_requests": _int(work.get("queued")),
+        "waiting_requests": _int(work.get("waiting")),
+        "occupied_slots": _int(work.get("occupied_slots")),
+        "slots_total": _int(work.get("slots_effective")),
+        "max_queue": _int(work.get("max_queue")),
+        "oldest_queue_s": _num(work.get("oldest_queue_s")),
+        "admission_rejected": _int(work.get("admission_rejected")),
+        "queue_timeouts": _int(work.get("queue_timeouts")),
+        # Hardware: main GPU (bytes stay bytes; sensors convert)
+        "gpu_name": _text(gpu.get("name")),
+        "gpu_util": _num(gpu.get("util")),
+        "vram_used_bytes": _num(gpu.get("mem_used")),
+        "vram_total_bytes": _num(gpu.get("mem_total")),
+        "gpu_temp_c": _num(gpu.get("temp")),
+        "gpu_power_w": _num(gpu.get("power")),
+        # System memory
+        "ram_used_bytes": _num(ram.get("used")),
+        "ram_total_bytes": _num(ram.get("total")),
+        # Lifetime totals
+        "requests_total": _int(totals.get("requests")),
+        "prompt_tokens_total": _int(totals.get("prompt_tokens")),
+        "output_tokens_total": _int(totals.get("output_tokens")),
+        # Instance
+        "uptime_s": uptime,
+        "server_state": _text(instance.get("state")),
+    }

@@ -12,37 +12,49 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import StrataApi
-from .const import CONF_API_KEY, CONF_SCAN_INTERVAL, CONF_URL, DOMAIN
-from .parser import parse_health, parse_props, parse_prometheus, parse_slots, parse_status
+from .api import StrataApi, StrataApiAuthError
+from .const import CONF_API_KEY, CONF_SCAN_INTERVAL, CONF_URL, DOMAIN, MIN_SCAN_INTERVAL
+from .parser import parse_telemetry
 
 LOGGER = logging.getLogger(__name__)
 
 
 @dataclass
 class StrataData:
-    """Normalised snapshot of everything Strata exposes."""
+    """Normalised snapshot of one /v1/telemetry response."""
 
-    connected: bool = False
     model: str | None = None
-    backend: str | None = None
-    healthy: bool | None = None
-    uptime: float | None = None
-    requests_total: float | None = None
-    tokens_per_second: float | None = None
-    tokens_generated_total: float | None = None
-    active_slots: float | None = None
-    context_fill_percent: float | None = None
-    gpu_load_percent: float | None = None
+    model_loaded: bool | None = None
+    context_window: int | None = None
+    decode_rate: float | None = None
+    prefill_rate: float | None = None
+    active_requests: int | None = None
+    queued_requests: int | None = None
+    waiting_requests: int | None = None
+    occupied_slots: int | None = None
+    slots_total: int | None = None
+    max_queue: int | None = None
+    oldest_queue_s: float | None = None
+    admission_rejected: int | None = None
+    queue_timeouts: int | None = None
+    gpu_name: str | None = None
+    gpu_util: float | None = None
     vram_used_bytes: float | None = None
     vram_total_bytes: float | None = None
-    gpu_temperature_celsius: float | None = None
-    gpu_power_watts: float | None = None
+    gpu_temp_c: float | None = None
+    gpu_power_w: float | None = None
+    ram_used_bytes: float | None = None
+    ram_total_bytes: float | None = None
+    requests_total: int | None = None
+    prompt_tokens_total: int | None = None
+    output_tokens_total: int | None = None
+    uptime_s: float | None = None
+    server_state: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
 
 
 class StrataDataUpdateCoordinator(DataUpdateCoordinator[StrataData]):
-    """Poll Strata's telemetry endpoints and merge into a single snapshot."""
+    """Poll Strata's /v1/telemetry endpoint and normalise the snapshot."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         """Initialise the coordinator."""
@@ -54,7 +66,7 @@ class StrataDataUpdateCoordinator(DataUpdateCoordinator[StrataData]):
 
     @staticmethod
     def _interval(entry: ConfigEntry) -> timedelta:
-        return timedelta(seconds=max(entry.data.get(CONF_SCAN_INTERVAL, 30), 10))
+        return timedelta(seconds=max(entry.data.get(CONF_SCAN_INTERVAL, 30), MIN_SCAN_INTERVAL))
 
     async def async_config_entry_first_refresh(self) -> None:
         """Run the first refresh, tolerating a server that isn't up yet.
@@ -70,48 +82,16 @@ class StrataDataUpdateCoordinator(DataUpdateCoordinator[StrataData]):
             LOGGER.warning("Strata server is unreachable at startup; will keep retrying")
 
     async def _async_update_data(self) -> StrataData:
-        """Fetch all Strata endpoints concurrently and merge the results."""
-        results = await self._api.gather()
-        data = StrataData()
-        data.raw = {key: val for key, val in results.items() if val is not None}
+        """Fetch the telemetry snapshot and map it onto StrataData."""
+        try:
+            snapshot = await self._api.async_get_telemetry()
+        except StrataApiAuthError as err:
+            LOGGER.warning("Strata rejected the configured API key: %s", err)
+            raise UpdateFailed("Strata rejected the API key; check the configured key") from err
 
-        # Any successful endpoint means the server is reachable.
-        data.connected = any(val is not None for val in results.values())
-
-        # Model / backend from /props.
-        props = parse_props(results.get("props"))
-        data.model = props.get("model")
-        data.backend = props.get("backend")
-
-        # Readiness from /health.
-        data.healthy = parse_health(results.get("health")).get("healthy")
-
-        # Uptime + throughput counters from /status.
-        status = parse_status(results.get("status"))
-        data.uptime = status.get("uptime")
-        data.requests_total = status.get("requests_total")
-        data.tokens_per_second = status.get("tokens_per_second")
-
-        # Slot activity + context fill from /slots.
-        slot_info = parse_slots(results.get("slots"))
-        data.active_slots = slot_info.get("active_slots")
-        data.context_fill_percent = slot_info.get("context_fill_percent")
-
-        # Hardware / aggregate metrics from /metrics (Prometheus).
-        prom = parse_prometheus(results.get("metrics"))
-        if prom:
-            data.tokens_generated_total = prom.get("strata_tokens_generated_total")
-            if data.tokens_per_second is None:
-                data.tokens_per_second = prom.get("strata_token_generation_per_second")
-            if data.uptime is None:
-                data.uptime = prom.get("strata_uptime_seconds")
-            data.gpu_load_percent = prom.get("strata_gpu_load_percent")
-            data.vram_used_bytes = prom.get("strata_vram_used_bytes")
-            data.vram_total_bytes = prom.get("strata_vram_total_bytes")
-            data.gpu_temperature_celsius = prom.get("strata_gpu_temperature_celsius")
-            data.gpu_power_watts = prom.get("strata_gpu_power_watts")
-
-        if not data.connected:
+        if snapshot is None:
             raise UpdateFailed("Strata server is unreachable")
 
+        data = StrataData(**parse_telemetry(snapshot))
+        data.raw = snapshot
         return data

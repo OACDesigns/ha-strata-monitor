@@ -1,0 +1,45 @@
+"""Binary sensor platform for Strata Monitor."""
+
+from __future__ import annotations
+
+from homeassistant.components.binary_sensor import BinarySensorEntity
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+
+from .const import DOMAIN
+from .coordinator import StrataData, StrataDataUpdateCoordinator
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up Strata binary sensors from a config entry."""
+    coordinator: StrataDataUpdateCoordinator = entry.runtime_data
+    async_add_entities([StrataModelLoadedSensor(coordinator)])
+
+
+class StrataModelLoadedSensor(CoordinatorEntity[StrataDataUpdateCoordinator], BinarySensorEntity):
+    """Whether Strata currently has its model resident in memory."""
+
+    _attr_translation_key = "model_loaded"
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: StrataDataUpdateCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{DOMAIN}-model_loaded"
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Update the sensor state when the coordinator refreshes."""
+        self.async_write_ha_state()
+
+    @property
+    def native_value(self) -> bool | None:
+        """Return the model's loaded flag from the latest snapshot."""
+        if self.coordinator.data is None:
+            return None
+        return self.coordinator.data.model_loaded

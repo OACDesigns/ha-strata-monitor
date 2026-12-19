@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Connect to Strata",
-        "description": "Enter the URL of your local Strata server. If Strata is exposed beyond localhost, add the API key from STRATA_TELEMETRY_KEY or STRATA_API_KEY.",
+        "description": "Enter the URL of your local Strata server. The integration reads only the /v1/telemetry endpoint; if your server is configured with an API key (STRATA_API_KEY or STRATA_TELEMETRY_KEY), enter it here.",
         "data": {
           "url": "Strata server URL",
           "api_key": "API key (optional)",
@@ -12,7 +12,8 @@
       }
     },
     "error": {
-      "cannot_connect": "Could not connect to the Strata server. Check the URL and that Strata is running."
+      "cannot_connect": "Could not connect to the Strata server. Check the URL and that Strata is running.",
+      "invalid_auth": "Strata rejected the API key. Check the key configured on the server (STRATA_API_KEY or STRATA_TELEMETRY_KEY)."
     },
     "abort": {
       "already_configured": "This Strata URL is already configured."
@@ -23,28 +24,46 @@
       "model": {
         "name": "Model"
       },
-      "backend": {
-        "name": "Backend"
+      "context_window": {
+        "name": "Context window"
       },
-      "uptime": {
-        "name": "Uptime"
+      "decode_rate": {
+        "name": "Decode rate"
       },
-      "tokens_per_second": {
-        "name": "Token generation rate"
+      "prefill_rate": {
+        "name": "Prefill rate"
       },
-      "tokens_generated_total": {
-        "name": "Tokens generated"
+      "active_requests": {
+        "name": "Active requests"
       },
-      "requests_total": {
-        "name": "Requests processed"
+      "queued_requests": {
+        "name": "Queued requests"
       },
-      "active_slots": {
-        "name": "Active slots"
+      "waiting_requests": {
+        "name": "Waiting requests"
       },
-      "context_fill_percent": {
-        "name": "Context fill"
+      "occupied_slots": {
+        "name": "Occupied slots"
       },
-      "gpu_load_percent": {
+      "slots_total": {
+        "name": "Slots"
+      },
+      "max_queue": {
+        "name": "Max queue"
+      },
+      "oldest_queue": {
+        "name": "Oldest queued request"
+      },
+      "admission_rejected": {
+        "name": "Admission rejections"
+      },
+      "queue_timeouts": {
+        "name": "Queue timeouts"
+      },
+      "gpu_name": {
+        "name": "GPU"
+      },
+      "gpu_util": {
         "name": "GPU load"
       },
       "vram_used": {
@@ -53,14 +72,40 @@
       "vram_total": {
         "name": "VRAM total"
       },
-      "gpu_temperature": {
+      "gpu_temp": {
         "name": "GPU temperature"
       },
       "gpu_power": {
         "name": "GPU power"
       },
+      "ram_used": {
+        "name": "RAM used"
+      },
+      "ram_total": {
+        "name": "RAM total"
+      },
+      "requests_total": {
+        "name": "Requests processed"
+      },
+      "prompt_tokens_total": {
+        "name": "Prompt tokens"
+      },
+      "output_tokens_total": {
+        "name": "Tokens generated"
+      },
+      "uptime": {
+        "name": "Uptime"
+      },
+      "server_state": {
+        "name": "Server state"
+      },
       "connection": {
         "name": "Connection status"
+      }
+    },
+    "binary_sensor": {
+      "model_loaded": {
+        "name": "Model loaded"
       }
     }
   }

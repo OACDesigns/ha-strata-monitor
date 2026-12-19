@@ -10,7 +10,7 @@ from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import StrataApi
+from .api import StrataApi, StrataApiAuthError
 from .const import (
     CONF_API_KEY,
     CONF_SCAN_INTERVAL,
@@ -18,24 +18,27 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_URL,
     DOMAIN,
-    ENDPOINT_HEALTH,
+    MIN_SCAN_INTERVAL,
 )
 
 
 async def _async_validate(hass: HomeAssistant, url: str, api_key: str | None) -> tuple[str, dict[str, Any]]:
-    """Try to reach Strata at the given URL. Returns (result, errors)."""
-    api = StrataApi(async_get_clientsession(hass), url, api_key)
-    health = await api.async_get_health()
-    props = await api.async_get_props()
+    """Probe Strata's /v1/telemetry endpoint. Returns (result, extra data).
 
-    if health is None and props is None:
+    A 401 means the URL is a Strata server but the key is wrong; anything
+    unreachable (or not Strata) is reported as cannot_connect.
+    """
+    api = StrataApi(async_get_clientsession(hass), url, api_key)
+    try:
+        snapshot = await api.async_get_telemetry()
+    except StrataApiAuthError:
+        return ("invalid_auth", {})
+
+    if snapshot is None:
         return ("cannot_connect", {})
 
-    model = None
-    if isinstance(props, dict):
-        model = props.get("model") or props.get("model_name") or props.get("model_path")
-
-    return ("success", {"model": model} if model else {})
+    model = snapshot.get("model", {}).get("id") if isinstance(snapshot.get("model"), dict) else None
+    return ("success", {"model": model} if isinstance(model, str) and model else {})
 
 
 class StrataMonitorConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -54,8 +57,12 @@ class StrataMonitorConfigFlow(ConfigFlow, domain=DOMAIN):
 
             result, extra = await _async_validate(self.hass, url, user_input.get(CONF_API_KEY))
             if result == "success":
+                title = f"Strata @ {url}"
+                model = extra.get("model")
+                if model:
+                    title = f"{title} ({model})"
                 return self.async_create_entry(
-                    title=f"Strata @ {url}",
+                    title=title,
                     data={
                         CONF_URL: url,
                         CONF_API_KEY: user_input.get(CONF_API_KEY),
@@ -69,7 +76,7 @@ class StrataMonitorConfigFlow(ConfigFlow, domain=DOMAIN):
                 vol.Required(CONF_URL, default=DEFAULT_URL): str,
                 vol.Optional(CONF_API_KEY): str,
                 vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): vol.All(
-                    vol.Coerce(int), vol.Range(min=10)
+                    vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL)
                 ),
             }
         )
