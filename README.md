@@ -19,6 +19,8 @@ its telemetry as HA sensors.
   system RAM used/total.
 - **Instance** — uptime, server state (`ready` / `draining`), model loaded,
   context window size, and a connection-health diagnostic.
+- **One device in the UI** — every entity hangs off a single
+  *Strata @ &lt;host&gt;* device, so one server reads as one device.
 
 All data is polled from Strata's local HTTP API on your LAN. No cloud, no
 external dependencies.
@@ -79,9 +81,12 @@ Binary sensor:
 | --- | --- | --- |
 | `model_loaded` | `model.loaded` | On while the model is resident |
 
-Full entity IDs are `sensor.strata_monitor_<suffix>` /
-`binary_sensor.strata_monitor_<suffix>`, e.g.
-`sensor.strata_monitor_decode_rate`.
+All entities hang off a single **Strata @ &lt;host&gt;** device — the
+Strata server this config entry polls — so they show up grouped
+together in the UI rather than scattered across the entity list.
+Entity IDs are derived from the entity names (e.g.
+`sensor.decode_rate`); entities that are already registered keep
+their existing IDs across updates.
 
 Sensors that cannot find their value in Strata's response simply stay `unknown`
 rather than erroring — the snapshot schema varies between Strata versions, and

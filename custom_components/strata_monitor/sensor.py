@@ -262,6 +262,8 @@ class StrataSensor(CoordinatorEntity[StrataDataUpdateCoordinator], SensorEntity)
         self.entity_description = description
         self._attr_unique_id = f"{DOMAIN}-{description.key}"
         self._attr_has_entity_name = True
+        # All of the entry's entities hang off the one Strata server device.
+        self._attr_device_info = coordinator.device_info
 
     @callback
     def _handle_coordinator_update(self) -> None:

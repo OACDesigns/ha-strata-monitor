@@ -31,6 +31,8 @@ class StrataModelLoadedSensor(CoordinatorEntity[StrataDataUpdateCoordinator], Bi
     def __init__(self, coordinator: StrataDataUpdateCoordinator) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{DOMAIN}-model_loaded"
+        # All of the entry's entities hang off the one Strata server device.
+        self._attr_device_info = coordinator.device_info
 
     @callback
     def _handle_coordinator_update(self) -> None:

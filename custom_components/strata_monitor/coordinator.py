@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 import logging
 from typing import Any
+from urllib.parse import urlparse
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryNotReady
 from homeassistant.core import HomeAssistant
@@ -63,6 +64,24 @@ class StrataDataUpdateCoordinator(DataUpdateCoordinator[StrataData]):
             async_get_clientsession(hass), entry.data.get(CONF_URL, ""), entry.data.get(CONF_API_KEY)
         )
         self._entry = entry
+
+    @property
+    def device_info(self) -> dict[str, Any]:
+        """Device registration for the Strata server this entry polls.
+
+        Every sensor and binary sensor of the config entry hangs off this
+        one device, so a Strata server shows up as a single device in the
+        UI with all its metrics underneath.
+        """
+        url = self._entry.data.get(CONF_URL, "")
+        host = urlparse(url).netloc
+        return {
+            "identifiers": {(DOMAIN, self._entry.entry_id)},
+            "name": f"Strata @ {host}" if host else "Strata",
+            "manufacturer": "Strata",
+            "model": "Inference server",
+            "configuration_url": url or None,
+        }
 
     @staticmethod
     def _interval(entry: ConfigEntry) -> timedelta:
