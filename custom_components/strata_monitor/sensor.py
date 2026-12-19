@@ -25,6 +25,23 @@ from .coordinator import StrataData, StrataDataUpdateCoordinator
 _MIB = 1024 * 1024
 
 
+def _idle_rate(data: StrataData, rate: float | None) -> float | None:
+    """Return the measured token rate, or 0 when the server is idle.
+
+    Strata reports ``null`` for ``answer_tok_s``/``prefill_tok_s`` while it
+    has no active work, which would otherwise surface as "unknown" most of
+    the time. When the server is truly idle (``active == 0``) a rate of
+    0 tok/s is the honest reading, so we substitute it. When work is in
+    flight but the rate is not yet computed (too short a sampling window),
+    we keep it unknown rather than guess.
+    """
+    if rate is not None:
+        return rate
+    if data.active_requests == 0:
+        return 0.0
+    return None
+
+
 @dataclass(frozen=True, kw_only=True)
 class StrataSensorEntityDescription(SensorEntityDescription):
     """Describes a Strata sensor, with an extraction callable."""
@@ -73,7 +90,7 @@ SENSOR_TYPES: tuple[StrataSensorEntityDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement="token/s",
         suggested_display_precision=1,
-        value_fn=lambda data: data.decode_rate,
+        value_fn=lambda data: _idle_rate(data, data.decode_rate),
     ),
     StrataSensorEntityDescription(
         key="prefill_rate",
@@ -81,7 +98,7 @@ SENSOR_TYPES: tuple[StrataSensorEntityDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement="token/s",
         suggested_display_precision=1,
-        value_fn=lambda data: data.prefill_rate,
+        value_fn=lambda data: _idle_rate(data, data.prefill_rate),
     ),
     # -- work in flight ---------------------------------------------------
     StrataSensorEntityDescription(
