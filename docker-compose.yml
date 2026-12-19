@@ -17,7 +17,9 @@ services:
     environment:
       PORT: "8080"
       STRATA_MODEL: "strata-7b-q4_k_m"
-      STRATA_BACKEND: "vulkan"
+      # Uncomment to gate /v1/telemetry like a real Strata server; the key
+      # must then be entered in the integration's API key field.
+      # STRATA_TELEMETRY_KEY: "let-me-in"
     volumes:
       - ./mock:/mock:ro
     ports:
