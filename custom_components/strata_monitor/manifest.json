@@ -1,13 +1,13 @@
 {
   "domain": "strata_monitor",
   "name": "Strata Monitor",
-  "codeowners": ["@oisin"],
+  "codeowners": ["@OACDesigns"],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/Niko1221/Strata",
+  "documentation": "https://github.com/OACDesigns/ha-strata-monitor",
   "integration_type": "service",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/oisin/ha-strata-monitor/issues",
+  "issue_tracker": "https://github.com/OACDesigns/ha-strata-monitor/issues",
   "requirements": [],
   "version": "0.1.0"
 }
