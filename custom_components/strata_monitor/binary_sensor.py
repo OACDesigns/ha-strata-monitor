@@ -46,8 +46,13 @@ class StrataModelLoadedSensor(CoordinatorEntity[StrataDataUpdateCoordinator], Bi
         self.async_write_ha_state()
 
     @property
-    def native_value(self) -> bool | None:
-        """Return the model's loaded flag from the latest snapshot."""
+    def is_on(self) -> bool | None:
+        """Return whether the model is currently resident in memory.
+
+        Binary sensors report through ``is_on`` (Home Assistant derives the
+        on/off/unknown state from it); ``native_value`` is not consulted for
+        this platform, so the flag must be surfaced here.
+        """
         if self.coordinator.data is None:
             return None
         return self.coordinator.data.model_loaded
