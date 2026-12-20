@@ -30,7 +30,9 @@ _MIB = 1024 * 1024
 # sleeps. These sensors — and the connection diagnostic, whose whole job is
 # to report outages — stay available and keep their last reading instead;
 # everything else falls back to the coordinator's default behaviour.
-_RETAINED_KEYS = frozenset({"energy_total", "cost_total", "cost_per_100k_tokens"})
+_RETAINED_KEYS = frozenset(
+    {"energy_total", "gpu_cost_total", "cost_total", "cost_per_100k_tokens"}
+)
 
 
 def _idle_rate(data: StrataData, rate: float | None) -> float | None:
@@ -271,11 +273,14 @@ SENSOR_TYPES: tuple[StrataSensorEntityDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
     # -- cost tracking (integration-side; Strata reports none) --------------
-    # Energy accrues from the GPU power reading between polls; energy and
-    # cost persist per config entry across restarts and reloads, and the
-    # reset button zeroes them. Cost accrues only while a price is
-    # configured. The monetary sensors report in the entry's currency,
-    # which StrataSensor supplies as the unit (see below).
+    # Energy accrues from the GPU power reading between polls; energy, the
+    # GPU cost and the total cost persist per config entry across restarts
+    # and reloads, and the reset button zeroes them. Costs accrue only while
+    # a price is configured. Without an external power sensor the GPU power
+    # feeds both monetary totals; with one, the total cost integrates the
+    # whole-computer draw — but only while the model is loaded. The monetary
+    # sensors report in the entry's currency, which StrataSensor supplies as
+    # the unit (see below).
     StrataSensorEntityDescription(
         key="energy_total",
         translation_key="energy_total",
@@ -284,6 +289,14 @@ SENSOR_TYPES: tuple[StrataSensorEntityDescription, ...] = (
         native_unit_of_measurement="kWh",
         suggested_display_precision=4,
         value_fn=lambda data: data.energy_kwh,
+    ),
+    StrataSensorEntityDescription(
+        key="gpu_cost_total",
+        translation_key="gpu_cost_total",
+        device_class=SensorDeviceClass.MONETARY,
+        state_class=SensorStateClass.TOTAL,
+        suggested_display_precision=4,
+        value_fn=lambda data: data.gpu_cost_total,
     ),
     StrataSensorEntityDescription(
         key="cost_total",

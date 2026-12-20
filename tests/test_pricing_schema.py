@@ -1,13 +1,17 @@
 """Pricing-schema validation contract for the Strata Monitor config forms.
 
 The setup (user) and reconfigure (options) flows share ``_pricing_schema_fields``:
-all three pricing fields are optional, ``cost_per_kwh`` coerces to a non-negative
-float, ``price_entity`` is a sensor EntitySelector, and ``currency`` is free text.
+all four cost-tracking fields are optional, ``cost_per_kwh`` coerces to a
+non-negative float, ``price_entity`` is a sensor EntitySelector, ``power_sensor``
+is a sensor EntitySelector narrowed to the power device class (its state is the
+whole-computer power draw), and ``currency`` is free text.
 
 These checks lock that contract down so a future edit cannot silently start
 accepting (or rejecting) the wrong input. They replay the validation HA's
 ``FlowManager._async_configure`` performs: ``_strip_hidden_fields``, then
-validate the submitted input against the displayed schema.
+validate the submitted input against the displayed schema. They also pin the
+power_sensor selector's config (domain + device_class), since that is what
+filters the dropdown to power sensors in the UI.
 
 Why the contract looks the way it does: the HA 2026.12 frontend OMITS empty
 fields from a submission rather than sending ``""``. So "user left pricing unset"
@@ -39,6 +43,7 @@ from custom_components.strata_monitor.const import (
     CONF_API_KEY,
     CONF_COST_PER_KWH,
     CONF_CURRENCY,
+    CONF_POWER_SENSOR,
     CONF_PRICE_ENTITY,
     CONF_SCAN_INTERVAL,
     CONF_URL,
@@ -110,6 +115,65 @@ check("empty-string cost is rejected (UI omits it; schema stays strict)", verdic
 
 verdict, out = validate({**BASE, CONF_PRICE_ENTITY: ""})
 check("empty-string price entity is rejected", verdict == "invalid", str(out))
+
+# --- the power_sensor field --------------------------------------------------
+# It shares the pricing schema, so it validates as a string like price_entity,
+# and its selector config is what narrows the dropdown to power sensors.
+verdict, out = validate(dict(BASE))
+check("power sensor omitted validates cleanly", verdict == "ok", str(out))
+
+verdict, out = validate({**BASE, CONF_POWER_SENSOR: "sensor.computer_power"})
+check(
+    "power sensor validates and passes through untouched",
+    verdict == "ok" and out.get(CONF_POWER_SENSOR) == "sensor.computer_power",
+    str(out),
+)
+
+verdict, out = validate({**BASE, CONF_POWER_SENSOR: ""})
+check("empty-string power sensor is rejected", verdict == "invalid", str(out))
+
+verdict, out = validate(
+    {
+        **BASE,
+        CONF_COST_PER_KWH: 0.25,
+        CONF_PRICE_ENTITY: "sensor.price",
+        CONF_POWER_SENSOR: "sensor.computer_power",
+        CONF_CURRENCY: "EUR",
+    }
+)
+check(
+    "all four cost fields validate together",
+    verdict == "ok"
+    and out.get(CONF_POWER_SENSOR) == "sensor.computer_power"
+    and out.get(CONF_PRICE_ENTITY) == "sensor.price",
+    str(out),
+)
+
+# The selector config is the contract that filters the UI dropdown to power
+# sensors. Pin it: domain must be sensor and device_class must be power.
+def _selector_config(schema_fields, key_name):
+    """The EntitySelector config dict for the Optional(field) named key_name."""
+    for marker, sel in schema_fields.items():
+        if getattr(marker, "schema", None) == key_name:
+            return sel.config
+    return None
+
+
+power_cfg = _selector_config(cf._pricing_schema_fields(), CONF_POWER_SENSOR)
+check(
+    "power sensor selector is limited to the power device class",
+    power_cfg is not None
+    and power_cfg.get("domain") == ["sensor"]
+    and power_cfg.get("device_class") == ["power"],
+    str(power_cfg),
+)
+
+price_cfg = _selector_config(cf._pricing_schema_fields(), CONF_PRICE_ENTITY)
+check(
+    "price entity selector stays a plain sensor selector (no device_class)",
+    price_cfg is not None and price_cfg.get("domain") == ["sensor"] and price_cfg.get("device_class") is None,
+    str(price_cfg),
+)
 
 print()
 if failures:

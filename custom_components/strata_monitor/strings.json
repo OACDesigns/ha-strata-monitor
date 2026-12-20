@@ -10,13 +10,15 @@
           "scan_interval": "Poll interval in seconds",
           "cost_per_kwh": "Price per kWh (optional)",
           "price_entity": "Price sensor (optional)",
+          "power_sensor": "External power sensor (optional)",
           "currency": "Currency (e.g. EUR)"
         }
       }
     },
     "error": {
       "cannot_connect": "Could not connect to the Strata server. Check the URL and that Strata is running.",
-      "invalid_auth": "Strata rejected the API key. Check the key configured on the server (STRATA_API_KEY or STRATA_TELEMETRY_KEY)."
+      "invalid_auth": "Strata rejected the API key. Check the key configured on the server (STRATA_API_KEY or STRATA_TELEMETRY_KEY).",
+      "invalid_power_sensor": "The selected entity is not a power sensor. Pick an entity whose device class is power."
     },
     "abort": {
       "already_configured": "This Strata URL is already configured."
@@ -33,13 +35,15 @@
           "scan_interval": "Poll interval in seconds",
           "cost_per_kwh": "Price per kWh (optional)",
           "price_entity": "Price sensor (optional)",
+          "power_sensor": "External power sensor (optional)",
           "currency": "Currency (e.g. EUR)"
         }
       }
     },
     "error": {
       "cannot_connect": "Could not connect to the Strata server. Check the URL and that Strata is running.",
-      "invalid_auth": "Strata rejected the API key. Check the key configured on the server (STRATA_API_KEY or STRATA_TELEMETRY_KEY)."
+      "invalid_auth": "Strata rejected the API key. Check the key configured on the server (STRATA_API_KEY or STRATA_TELEMETRY_KEY).",
+      "invalid_power_sensor": "The selected entity is not a power sensor. Pick an entity whose device class is power."
     },
     "abort": {
       "already_configured": "Another Strata entry already uses this URL."
@@ -130,6 +134,9 @@
       },
       "energy_total": {
         "name": "GPU energy used"
+      },
+      "gpu_cost_total": {
+        "name": "GPU total cost"
       },
       "cost_total": {
         "name": "Total cost"

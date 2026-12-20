@@ -8,8 +8,11 @@ persists the reset:
   * baseline save on the first poll, integration over a fake clock afterwards
   * per-entry store isolation (two Strata servers don't share totals)
   * reload simulation: a fresh coordinator continues from the persisted totals
+  * the version-1 store (single GPU-based cost_total) migrates to the
+    version-2 shape on load: the figure becomes gpu_cost_total, the new
+    cost_total starts unknown, and the migrated store is rewritten
   * the reset button zeroes in-memory totals, pushes them to the sensors,
-    persists the zeros, and re-bases the integration window
+    persists the zeros, and re-bases both integration windows
   * removing the config entry deletes its store
 
 Uses the real HA Store / StorageManager / DataUpdateCoordinator machinery
@@ -61,6 +64,7 @@ ENTRY_A = "01ARZ3NDEKTSV4RRFFQ69G5FA"  # main subject: save -> reload -> reset
 ENTRY_B = "01ARZ3NDEKTSV4RRFFQ69G5FB"  # isolation: a *different* Strata server
 ENTRY_C = "01ARZ3NDEKTSV4RRFFQ69G5FC"  # corrupt store file
 ENTRY_D = "01ARZ3NDEKTSV4RRFFQ69G5FD"  # unreadable store path (a directory)
+ENTRY_F = "01ARZ3NDEKTSV4RRFFQ69G5FF"  # hand-written version-1 store file
 # Fixed price for the whole run; cost math is asserted against it.
 PRICE = 0.25
 # One hour of fake time between polls: power[W] * 3600 s / 3_600_000 = kWh.
@@ -213,6 +217,7 @@ async def main():
     check(
         "missing store restores to zero",
         coord_a._energy_kwh == 0.0
+        and coord_a._gpu_cost_total is None
         and coord_a._cost_total is None
         and coord_a._tracked_tokens == 0
         and coord_a._last_tokens is None,
@@ -224,15 +229,19 @@ async def main():
     data1 = coord_a.data
     check(
         "first poll re-bases (nothing to integrate yet)",
-        data1.energy_kwh == 0.0 and data1.cost_total is None and data1.tokens_tracked == 0,
+        data1.energy_kwh == 0.0
+        and data1.gpu_cost_total is None
+        and data1.cost_total is None
+        and data1.tokens_tracked == 0,
     )
     _, stored1 = read_envelope(config_dir, ENTRY_A)
     check("store file written after first poll", stored1 is not None)
     check(
-        "stored payload matches the totals",
+        "stored payload matches the totals (version 2 shape)",
         stored1
         == {
             "energy_kwh": 0.0,
+            "gpu_cost_total": None,
             "cost_total": None,
             "tracked_tokens": 0,
             "last_tokens": data1.prompt_tokens_total + data1.output_tokens_total,
@@ -241,8 +250,10 @@ async def main():
     )
     envelope, _ = read_envelope(config_dir, ENTRY_A)
     check(
-        "envelope is keyed per entry at storage version 1",
-        envelope.get("key") == f"{DOMAIN}.{ENTRY_A}" and envelope.get("version") == STORAGE_VERSION,
+        "envelope is keyed per entry at the current storage version",
+        envelope.get("key") == f"{DOMAIN}.{ENTRY_A}"
+        and envelope.get("version") == STORAGE_VERSION
+        and STORAGE_VERSION == 2,
         str(envelope),
     )
 
@@ -259,9 +270,10 @@ async def main():
         f"{data2.energy_kwh!r} vs {expected_energy!r}",
     )
     check(
-        "cost accrues at the configured price",
-        math.isclose(data2.cost_total, expected_energy * PRICE, rel_tol=1e-9),
-        f"{data2.cost_total!r}",
+        "GPU cost accrues at the configured price (and is the total without an external sensor)",
+        math.isclose(data2.gpu_cost_total, expected_energy * PRICE, rel_tol=1e-9)
+        and math.isclose(data2.cost_total, data2.gpu_cost_total, rel_tol=1e-9),
+        f"gpu={data2.gpu_cost_total!r} total={data2.cost_total!r}",
     )
     tokens2 = data2.prompt_tokens_total + data2.output_tokens_total
     check(
@@ -274,7 +286,8 @@ async def main():
         "totals persisted after the second poll",
         stored2 is not None
         and math.isclose(stored2["energy_kwh"], data2.energy_kwh)
-        and math.isclose(stored2["cost_total"], data2.cost_total)
+        and math.isclose(stored2["gpu_cost_total"], data2.gpu_cost_total)
+        and stored2["cost_total"] == coord_a._cost_total  # the external accumulator (None without a sensor)
         and stored2["tracked_tokens"] == data2.tokens_tracked
         and stored2["last_tokens"] == tokens2,
         str(stored2),
@@ -286,10 +299,11 @@ async def main():
     check(
         "reload restores the persisted totals",
         math.isclose(coord_b._energy_kwh, data2.energy_kwh, rel_tol=1e-12)
-        and math.isclose(coord_b._cost_total, data2.cost_total, rel_tol=1e-12)
+        and math.isclose(coord_b._gpu_cost_total, data2.gpu_cost_total, rel_tol=1e-12)
+        and coord_b._cost_total is None  # no external sensor: total starts unknown, GPU figure restored
         and coord_b._tracked_tokens == data2.tokens_tracked
         and coord_b._last_tokens == tokens2,
-        f"energy={coord_b._energy_kwh!r} cost={coord_b._cost_total!r}",
+        f"energy={coord_b._energy_kwh!r} gpu_cost={coord_b._gpu_cost_total!r}",
     )
     await first_refresh(coord_b, entry_a)
     data3 = coord_b.data
@@ -297,6 +311,7 @@ async def main():
     check(
         "first poll after reload re-bases (no integration across the gap)",
         math.isclose(data3.energy_kwh, data2.energy_kwh, rel_tol=1e-12)
+        and math.isclose(data3.gpu_cost_total, data2.gpu_cost_total, rel_tol=1e-12)
         and math.isclose(data3.cost_total, data2.cost_total, rel_tol=1e-12),
     )
     check(
@@ -323,20 +338,72 @@ async def main():
         str(stored3),
     )
 
-    # --- 5. a second Strata server does not see these totals ------------------
+    # --- 5. a version-1 store migrates to the version-2 shape on load --------
+    # Hand-write the envelope an older integration run left behind: a single
+    # GPU-based cost_total at storage version 1. The coordinator's _StrataStore
+    # migrates it on load: the figure becomes gpu_cost_total, the new
+    # cost_total starts unknown (never fabricated), and Store rewrites the
+    # file at the current version.
+    v1_path = store_path(config_dir, ENTRY_F)
+    os.makedirs(os.path.dirname(v1_path), exist_ok=True)
+    with open(v1_path, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "data": {
+                    "energy_kwh": 1.5,
+                    "cost_total": 0.375,
+                    "tracked_tokens": 5000,
+                    "last_tokens": 123456,
+                },
+                "key": f"{DOMAIN}.{ENTRY_F}",
+                "minor_version": 1,
+                "version": 1,
+            },
+            f,
+        )
+    entry_f = make_entry(ENTRY_F)
+    coord_f = coord_mod.StrataDataUpdateCoordinator(hass, entry_f)
+    await coord_f.async_restore()
+    check(
+        "v1 store migrates: the GPU cost history survives as gpu_cost_total",
+        coord_f._gpu_cost_total == 0.375,
+        f"{coord_f._gpu_cost_total!r}",
+    )
+    check(
+        "v1 store migrates: the new total cost starts unknown",
+        coord_f._cost_total is None,
+    )
+    check(
+        "v1 store migrates: energy and token baselines survive",
+        coord_f._energy_kwh == 1.5
+        and coord_f._tracked_tokens == 5000
+        and coord_f._last_tokens == 123456,
+    )
+    envelope_m, stored_m = read_envelope(config_dir, ENTRY_F)
+    check(
+        "the migrated store is rewritten at version 2",
+        envelope_m is not None
+        and envelope_m.get("version") == 2
+        and stored_m.get("gpu_cost_total") == 0.375
+        and stored_m.get("cost_total") is None
+        and stored_m.get("energy_kwh") == 1.5,
+        str(stored_m),
+    )
+
+    # --- 6. a second Strata server does not see these totals ------------------
     entry_x = make_entry(ENTRY_B)
     coord_x = coord_mod.StrataDataUpdateCoordinator(hass, entry_x)
     await coord_x.async_restore()
     check(
         "other entry's store is untouched (per-entry isolation)",
-        coord_x._energy_kwh == 0.0 and coord_x._cost_total is None,
+        coord_x._energy_kwh == 0.0 and coord_x._gpu_cost_total is None and coord_x._cost_total is None,
     )
     check(
         "stores live at different paths per entry",
         coord_a._store.path != coord_x._store.path,
     )
 
-    # --- 6. corrupt store: quarantined, repair issue, fresh start -------------
+    # --- 7. corrupt store: quarantined, repair issue, fresh start -------------
     entry_c = make_entry(ENTRY_C)
     path_c = store_path(config_dir, ENTRY_C)
     os.makedirs(os.path.dirname(path_c), exist_ok=True)
@@ -383,7 +450,7 @@ async def main():
         str(stored_c),
     )
 
-    # --- 7. unreadable store path: logged, skipped, entry still loads ---------
+    # --- 8. unreadable store path: logged, skipped, entry still loads ---------
     entry_d = make_entry(ENTRY_D)
     path_d = store_path(config_dir, ENTRY_D)
     os.makedirs(path_d, exist_ok=True)  # a directory where a store file should be
@@ -399,7 +466,7 @@ async def main():
         coord_d._energy_kwh == 0.0 and coord_d._cost_total is None,
     )
 
-    # --- 8. the reset button zeroes everything and persists it ----------------
+    # --- 9. the reset button zeroes everything and persists it ----------------
     button = StrataResetTotalsButton(coord_b, ENTRY_A)
     check(
         "button unique id is entry-scoped",
@@ -414,27 +481,30 @@ async def main():
     check(
         "press zeroes the in-memory totals (and the sensor snapshot)",
         coord_b.data.energy_kwh == 0.0
+        and coord_b.data.gpu_cost_total == 0.0
         and coord_b.data.cost_total == 0.0
         and coord_b.data.tokens_tracked == 0,
-        f"energy={coord_b.data.energy_kwh} cost={coord_b.data.cost_total}",
+        f"energy={coord_b.data.energy_kwh} gpu={coord_b.data.gpu_cost_total} total={coord_b.data.cost_total}",
     )
     check(
-        "press re-bases the integration window",
-        coord_b._last_poll is None and coord_b._last_tokens is None,
+        "press re-bases both integration windows and the token window",
+        coord_b._last_poll is None and coord_b._last_ext_poll is None and coord_b._last_tokens is None,
     )
     _, stored_reset = read_envelope(config_dir, ENTRY_A)
     check(
         "the reset is persisted",
         stored_reset
-        == {"energy_kwh": 0.0, "cost_total": 0.0, "tracked_tokens": 0, "last_tokens": None},
+        == {"energy_kwh": 0.0, "gpu_cost_total": 0.0, "cost_total": 0.0, "tracked_tokens": 0, "last_tokens": None},
         str(stored_reset),
     )
     clock.advance(FAKE_HOUR)
     await coord_b.async_refresh()
     check(
         "first poll after the reset re-bases (no pre-reset energy)",
-        coord_b.data.energy_kwh == 0.0 and coord_b.data.cost_total == 0.0,
-        f"energy={coord_b.data.energy_kwh!r} cost={coord_b.data.cost_total!r}",
+        coord_b.data.energy_kwh == 0.0
+        and coord_b.data.gpu_cost_total == 0.0
+        and coord_b.data.cost_total == 0.0,
+        f"energy={coord_b.data.energy_kwh!r} gpu={coord_b.data.gpu_cost_total!r}",
     )
     clock.advance(FAKE_HOUR)
     await coord_b.async_refresh()
@@ -444,7 +514,7 @@ async def main():
         f"{coord_b.data.energy_kwh!r}",
     )
 
-    # --- 9. removing the entry deletes its store ------------------------------
+    # --- 10. removing the entry deletes its store ------------------------------
     await sm_init.async_remove_entry(hass, entry_a)
     check("removing the entry deletes its store", not os.path.exists(store_path(config_dir, ENTRY_A)))
     coord_e = coord_mod.StrataDataUpdateCoordinator(hass, entry_a)

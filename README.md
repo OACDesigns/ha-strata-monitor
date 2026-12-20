@@ -29,7 +29,8 @@ its telemetry as HA sensors.
 - **Cost tracking** — optional energy and cost sensors: the integration
   integrates the GPU's power draw into kWh and, given a price, turns that
   into money (a fixed price per kWh, or a price sensor from elsewhere in
-  Home Assistant).
+  Home Assistant). A whole-computer power sensor can be plugged in too,
+  for cost figures that include everything the machine draws.
 - **Totals that survive restarts** — the energy, cost and token counters
   are persisted per config entry and keep counting across Home Assistant
   restarts and entry reloads; a **Reset totals** button zeroes them
@@ -68,7 +69,8 @@ tell a bad key apart from an unreachable server.
 | `gpu_power` | `devices[0].power` | GPU power draw (W) |
 | `ram_used` | `ram.used` | System RAM used |
 | `gpu_energy_used` | *(computed)* | Energy accrued from the GPU power reading (kWh) |
-| `total_cost` | *(computed)* | Cost accrued while a price is configured |
+| `gpu_total_cost` | *(computed)* | Cost accrued from the GPU's power draw alone (see [Cost tracking](#cost-tracking)) |
+| `total_cost` | *(computed)* | Cost accrued while a price is configured — from the GPU, or from the external power sensor if one is set (see [Cost tracking](#cost-tracking)) |
 | `cost_per_100k_tokens` | *(computed)* | Average cost per 100k tokens (see [Cost tracking](#cost-tracking)) |
 | `connection` | *(coordinator)* | `connected` or `unreachable` (diagnostic) |
 
@@ -174,6 +176,7 @@ Copy `custom_components/strata_monitor/` into your Home Assistant
 | Scan interval | 30 s | How often to poll (min 10 s) |
 | Price per kWh | *(empty)* | Fixed electricity price for cost tracking |
 | Price sensor | *(empty)* | A sensor whose state is the price per kWh; wins over the fixed price |
+| External power sensor | *(empty)* | A power sensor whose state is the whole-computer draw (W); when set, `Total cost` accrues from it instead of the GPU alone (see [Cost tracking](#cost-tracking)) |
 | Currency | `EUR` | ISO code the cost sensors report in |
 
 ### Reconfiguring
@@ -212,16 +215,26 @@ computes the rest, per config entry, from what it already polls:
   price sensor wins when both are configured, and its state is followed
   live, so cost keeps up with price changes between polls. A price sensor
   that is unavailable, unknown or negative counts as "no price right now".
+- **External power sensor** *(optional)* — the GPU is not the whole
+  machine. Set an **external power sensor** (any power-class sensor, e.g.
+  a smart-plug reading of the entire PC) and `Total cost` accrues from
+  that reading instead: whole-computer energy × price. The external window
+  only accrues while the model is loaded — a machine that is merely
+  switched on is not doing inference — and it re-bases across load
+  transitions, outages and unreadable states, exactly like the GPU window.
+  `GPU total cost` always stays the GPU-only figure, so you can keep both.
 - **Cost** — energy × price, accrued only while a price is known.
-  `Total cost` is the running monetary total; `Cost per 100k tokens`
-  divides the accrued cost by the tokens processed over the *same* window
-  (counted from the server's prompt + output token counters), so the
-  figure is an honest average you can compare against paid API pricing,
-  which is quoted per 1M (or 100k) tokens.
+  `Total cost` is the running monetary total (external sensor when
+  configured, otherwise the GPU); `GPU total cost` is the same math on the
+  GPU's power alone; `Cost per 100k tokens` divides the accrued total cost
+  by the tokens processed over the *same* window (counted from the server's
+  prompt + output token counters), so the figure is an honest average you
+  can compare against paid API pricing, which is quoted per 1M (or 100k)
+  tokens.
 - **Currency** — the monetary sensors report in the entry's currency code
   (default `EUR`, upper-cased on submit); the energy sensor is always kWh.
 
-Both totals are integration-side accumulators, and both **survive
+All totals are integration-side accumulators, and all **survive
 restarts**: after every poll they are written to a small per-entry store
 in `.storage/`, so a Home Assistant restart, an entry reload or a
 reconfiguration picks up exactly where the counters left off. A fresh
@@ -229,13 +242,13 @@ install still starts at zero — Strata keeps no lifetime energy figure to
 resume from — but from then on the totals only move forward.
 
 To start over on purpose, open the entry's device and press the
-**Reset totals** button: it zeroes the energy, cost and token counters
-(in memory and on disk) and begins a fresh integration window. That is
-the right move after, say, changing your electricity price and not
-wanting the old rate folded into the running average.
+**Reset totals** button: it zeroes the energy, both monetary totals and
+the token counters (in memory and on disk) and begins fresh integration
+windows. That is the right move after, say, changing your electricity
+price and not wanting the old rate folded into the running average.
 
 Without any price configured, the energy sensor still accumulates while
-the two cost sensors stay `unknown` — set a price and they pick up from
+the monetary sensors stay `unknown` — set a price and they pick up from
 the energy already counted.
 
 ## Local testing

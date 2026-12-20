@@ -12,6 +12,7 @@ CONF_SCAN_INTERVAL: Final = "scan_interval"
 CONF_COST_PER_KWH: Final = "cost_per_kwh"
 CONF_PRICE_ENTITY: Final = "price_entity"
 CONF_CURRENCY: Final = "currency"
+CONF_POWER_SENSOR: Final = "power_sensor"
 
 DEFAULT_URL: Final = "http://127.0.0.1:8080"
 DEFAULT_SCAN_INTERVAL: Final = 30
@@ -33,6 +34,8 @@ ENDPOINT_TELEMETRY: Final = "/v1/telemetry"
 REQUEST_TIMEOUT: Final = 10
 
 # Storage schema version for the per-entry running-totals store
-# (.storage/strata_monitor.<entry_id>): energy, cost and the token window
-# the cost sensors accumulate over. Bump when the payload shape changes.
-STORAGE_VERSION: Final = 1
+# (.storage/strata_monitor.<entry_id>): energy, the GPU cost, the total
+# cost and the token window the cost sensors accumulate over. Bump when
+# the payload shape changes (v2 split the single cost total into the
+# GPU-based and whole-computer figures; see coordinator's _StrataStore).
+STORAGE_VERSION: Final = 2

@@ -16,6 +16,7 @@ from .const import (
     CONF_API_KEY,
     CONF_COST_PER_KWH,
     CONF_CURRENCY,
+    CONF_POWER_SENSOR,
     CONF_PRICE_ENTITY,
     CONF_SCAN_INTERVAL,
     CONF_URL,
@@ -30,19 +31,37 @@ from .const import (
 def _pricing_schema_fields() -> dict[Any, Any]:
     """Schema entries for the optional cost-tracking settings.
 
-    Shared by the setup and reconfigure forms. All three fields are
-    optional: leaving them empty means "no cost tracking". The price is a
-    plain float (kWh price) with a lower bound of zero; the price entity
-    is picked with an entity selector limited to sensors; the currency is
-    an ISO 4217 code used to format the monetary sensors.
+    Shared by the setup and reconfigure forms. All fields are optional:
+    leaving them empty means "no cost tracking". The price is a plain float
+    (kWh price) with a lower bound of zero; the price entity is picked with
+    an entity selector limited to sensors; the power sensor is picked with
+    an entity selector limited to power sensors (its state is the
+    whole-computer power draw, which feeds the total cost while the model
+    is loaded); the currency is an ISO 4217 code used to format the
+    monetary sensors.
     """
     return {
         vol.Optional(CONF_COST_PER_KWH): vol.All(vol.Coerce(float), vol.Range(min=0)),
         vol.Optional(CONF_PRICE_ENTITY): selector.EntitySelector(
             selector.EntitySelectorConfig(domain="sensor")
         ),
+        vol.Optional(CONF_POWER_SENSOR): selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="sensor", device_class="power")
+        ),
         vol.Optional(CONF_CURRENCY): str,
     }
+
+
+def _is_power_sensor(hass: HomeAssistant, entity_id: str) -> bool:
+    """True when the entity exists and reports as a power sensor.
+
+    The form's entity selector already filters its dropdown to power
+    sensors; this backend check covers values that reach the flow by other
+    means (automations, manual config, a stale registry entry) and rejects
+    them up front instead of silently mis-costing the entry.
+    """
+    state = hass.states.get(entity_id)
+    return state is not None and state.attributes.get("device_class") == "power"
 
 
 def _pricing_from_input(user_input: dict[str, Any]) -> dict[str, Any]:
@@ -58,6 +77,9 @@ def _pricing_from_input(user_input: dict[str, Any]) -> dict[str, Any]:
     entity = user_input.get(CONF_PRICE_ENTITY)
     if entity:
         data[CONF_PRICE_ENTITY] = entity
+    power_sensor = user_input.get(CONF_POWER_SENSOR)
+    if power_sensor:
+        data[CONF_POWER_SENSOR] = power_sensor
     currency = (user_input.get(CONF_CURRENCY) or "").strip().upper()
     data[CONF_CURRENCY] = currency or DEFAULT_CURRENCY
     return data
@@ -98,20 +120,28 @@ class StrataMonitorConfigFlow(ConfigFlow, domain=DOMAIN):
 
             result, extra = await _async_validate(self.hass, url, user_input.get(CONF_API_KEY))
             if result == "success":
-                title = f"Strata @ {url}"
-                model = extra.get("model")
-                if model:
-                    title = f"{title} ({model})"
-                return self.async_create_entry(
-                    title=title,
-                    data={
-                        CONF_URL: url,
-                        CONF_API_KEY: user_input.get(CONF_API_KEY),
-                        CONF_SCAN_INTERVAL: user_input.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
-                        **_pricing_from_input(user_input),
-                    },
-                )
-            errors["base"] = result
+                # The power sensor must be a real power sensor; anything
+                # else is rejected up front rather than mis-costing the
+                # entry from day one.
+                power_sensor = user_input.get(CONF_POWER_SENSOR)
+                if power_sensor and not _is_power_sensor(self.hass, power_sensor):
+                    errors["base"] = "invalid_power_sensor"
+                else:
+                    title = f"Strata @ {url}"
+                    model = extra.get("model")
+                    if model:
+                        title = f"{title} ({model})"
+                    return self.async_create_entry(
+                        title=title,
+                        data={
+                            CONF_URL: url,
+                            CONF_API_KEY: user_input.get(CONF_API_KEY),
+                            CONF_SCAN_INTERVAL: user_input.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+                            **_pricing_from_input(user_input),
+                        },
+                    )
+            else:
+                errors["base"] = result
 
         schema = vol.Schema(
             {
@@ -171,29 +201,36 @@ class StrataMonitorOptionsFlow(OptionsFlow):
             else:
                 result, extra = await _async_validate(self.hass, url, api_key)
                 if result == "success":
-                    title = f"Strata @ {url}"
-                    model = extra.get("model")
-                    if model:
-                        title = f"{title} ({model})"
-                    # Write the new values and let the update listener
-                    # registered in __init__ reload the entry so the
-                    # coordinator picks up the changed url / key / interval /
-                    # pricing.
-                    self.hass.config_entries.async_update_entry(
-                        entry,
-                        data={
-                            CONF_URL: url,
-                            CONF_API_KEY: api_key,
-                            CONF_SCAN_INTERVAL: user_input.get(
-                                CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
-                            ),
-                            **_pricing_from_input(user_input),
-                        },
-                        unique_id=url,
-                        title=title,
-                    )
-                    return self.async_create_entry(title="", data={})
-                errors["base"] = result
+                    # The power sensor must be a real power sensor; reject
+                    # anything else before the entry data is rewritten.
+                    power_sensor = user_input.get(CONF_POWER_SENSOR)
+                    if power_sensor and not _is_power_sensor(self.hass, power_sensor):
+                        errors["base"] = "invalid_power_sensor"
+                    else:
+                        title = f"Strata @ {url}"
+                        model = extra.get("model")
+                        if model:
+                            title = f"{title} ({model})"
+                        # Write the new values and let the update listener
+                        # registered in __init__ reload the entry so the
+                        # coordinator picks up the changed url / key /
+                        # interval / pricing.
+                        self.hass.config_entries.async_update_entry(
+                            entry,
+                            data={
+                                CONF_URL: url,
+                                CONF_API_KEY: api_key,
+                                CONF_SCAN_INTERVAL: user_input.get(
+                                    CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
+                                ),
+                                **_pricing_from_input(user_input),
+                            },
+                            unique_id=url,
+                            title=title,
+                        )
+                        return self.async_create_entry(title="", data={})
+                else:
+                    errors["base"] = result
 
         # Prefill the form with the entry's current values. Pricing fields
         # use suggested values (not defaults) so the user can clear them.
@@ -223,6 +260,9 @@ class StrataMonitorOptionsFlow(OptionsFlow):
         price_entity = entry.data.get(CONF_PRICE_ENTITY)
         if price_entity:
             suggested[CONF_PRICE_ENTITY] = price_entity
+        power_sensor = entry.data.get(CONF_POWER_SENSOR)
+        if power_sensor:
+            suggested[CONF_POWER_SENSOR] = power_sensor
         currency = entry.data.get(CONF_CURRENCY)
         if currency:
             suggested[CONF_CURRENCY] = currency

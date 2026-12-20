@@ -3,9 +3,9 @@
 Proves the integration's behaviour when the Strata server goes away (host
 asleep, network down) and comes back:
 
-  * the lifetime totals -- energy_total, cost_total, cost_per_100k_tokens --
-    stay *available* and keep their last reading instead of flipping to
-    "unavailable" and punching holes in the history
+  * the lifetime totals -- energy_total, gpu_cost_total, cost_total,
+    cost_per_100k_tokens -- stay *available* and keep their last reading
+    instead of flipping to "unavailable" and punching holes in the history
   * the connection diagnostic stays available and reports "unreachable"
     (it used to go unavailable itself, so "unreachable" never rendered)
   * every other sensor keeps the coordinator's default behaviour: unavailable
@@ -72,7 +72,7 @@ PRICE = 0.25
 FAKE_HOUR = 3600.0
 
 # The sensors whose last reading must survive an outage (sensor.py's contract).
-RETAINED = ("energy_total", "cost_total", "cost_per_100k_tokens")
+RETAINED = ("energy_total", "gpu_cost_total", "cost_total", "cost_per_100k_tokens")
 # A sample of sensors that must NOT be retained: they go unavailable while
 # the server is down.
 NON_RETAINED = ("gpu_util", "active_requests", "decode_rate", "requests_total")
@@ -206,6 +206,7 @@ def fixture_data() -> StrataData:
     """A snapshot with known numbers, for the entity-level checks."""
     return StrataData(
         model="test-model",
+        model_loaded=True,
         gpu_util=42.0,
         active_requests=2,
         decode_rate=15.0,
@@ -213,6 +214,7 @@ def fixture_data() -> StrataData:
         prompt_tokens_total=1000,
         output_tokens_total=500,
         energy_kwh=0.5,
+        gpu_cost_total=0.10,
         cost_total=0.125,
         tokens_tracked=1500,
     )
@@ -231,7 +233,7 @@ async def main():
     sensors = build_sensors(fake)
 
     check(
-        "the retained set is exactly the three lifetime totals",
+        "the retained set is exactly the four lifetime totals",
         set(sensor_mod._RETAINED_KEYS) == set(RETAINED),
         str(sorted(sensor_mod._RETAINED_KEYS)),
     )
@@ -272,6 +274,11 @@ async def main():
         and sensors["cost_total"].native_unit_of_measurement == "EUR",
         f"{sensors['cost_total'].native_value!r} {sensors['cost_total'].native_unit_of_measurement!r}",
     )
+    check(
+        "gpu_cost_total reports the snapshot's GPU-only cost",
+        sensors["gpu_cost_total"].available and sensors["gpu_cost_total"].native_value == 0.10,
+        f"{sensors['gpu_cost_total'].native_value!r}",
+    )
     expected_ratio = 0.125 * TOKENS_PER_COST_UNIT / 1500
     check(
         "cost_per_100k_tokens divides cost by the tracked tokens",
@@ -283,12 +290,16 @@ async def main():
     # Phase 3: the poll fails -- the coordinator keeps the snapshot, exactly
     # as DataUpdateCoordinator._async_refresh does (data is never cleared).
     fake.last_update_success = False
+    expected_values = {
+        "energy_total": 0.5,
+        "gpu_cost_total": 0.10,
+        "cost_total": 0.125,
+        "cost_per_100k_tokens": expected_ratio,
+    }
     for key in RETAINED:
         check(
             f"{key}: stays available through the outage with its last value",
-            sensors[key].available and sensors[key].native_value == (
-                0.5 if key == "energy_total" else 0.125 if key == "cost_total" else expected_ratio
-            ),
+            sensors[key].available and sensors[key].native_value == expected_values[key],
             f"available={sensors[key].available} value={sensors[key].native_value!r}",
         )
     check(
@@ -306,6 +317,7 @@ async def main():
     # Phase 4: the server comes back with a fresh snapshot.
     fresh = StrataData(
         model="test-model",
+        model_loaded=True,
         gpu_util=55.0,
         active_requests=1,
         decode_rate=20.0,
@@ -313,6 +325,7 @@ async def main():
         prompt_tokens_total=2000,
         output_tokens_total=900,
         energy_kwh=0.9,
+        gpu_cost_total=0.20,
         cost_total=0.30,
         tokens_tracked=2900,
     )
@@ -322,6 +335,7 @@ async def main():
         "recovery: fresh values, everything available again",
         sensors["energy_total"].available
         and sensors["energy_total"].native_value == 0.9
+        and sensors["gpu_cost_total"].native_value == 0.20
         and sensors["cost_total"].native_value == 0.30
         and sensors["connection"].native_value == "connected"
         and sensors["gpu_util"].available
@@ -365,6 +379,7 @@ async def main():
             f"energy={coord.data.energy_kwh!r} cost={coord.data.cost_total!r}",
         )
         energy_before = coord.data.energy_kwh
+        gpu_cost_before = coord.data.gpu_cost_total
         cost_before = coord.data.cost_total
         ratio_before = coord.data.cost_total * TOKENS_PER_COST_UNIT / coord.data.tokens_tracked
 
@@ -394,7 +409,9 @@ async def main():
             stored = json.load(f)["data"]
         check(
             "the outage does not touch the persisted totals",
-            stored["energy_kwh"] == energy_before and stored["cost_total"] == cost_before,
+            stored["energy_kwh"] == energy_before
+            and stored["gpu_cost_total"] == gpu_cost_before
+            and stored["cost_total"] == coord._cost_total,  # raw accumulator (None without a sensor)
             f"stored={stored!r}",
         )
 
@@ -410,6 +427,11 @@ async def main():
             "cost_total kept the exact pre-outage figure",
             outage_sensors["cost_total"].native_value == cost_before,
             f"{outage_sensors['cost_total'].native_value!r}",
+        )
+        check(
+            "gpu_cost_total kept the exact pre-outage figure",
+            outage_sensors["gpu_cost_total"].native_value == gpu_cost_before,
+            f"{outage_sensors['gpu_cost_total'].native_value!r}",
         )
         check(
             "energy_total kept the exact pre-outage figure",
@@ -468,6 +490,11 @@ async def main():
             "cost accrues on top of the retained total",
             math.isclose(coord.data.cost_total, cost_before + kwh * PRICE, rel_tol=1e-9),
             f"cost={coord.data.cost_total!r}",
+        )
+        check(
+            "gpu_cost accrues on top of the retained total",
+            math.isclose(coord.data.gpu_cost_total, gpu_cost_before + kwh * PRICE, rel_tol=1e-9),
+            f"gpu_cost={coord.data.gpu_cost_total!r}",
         )
     finally:
         # --- cleanup ---------------------------------------------------------------

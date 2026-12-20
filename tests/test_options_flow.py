@@ -2,9 +2,10 @@
 
 Mimics what OptionsFlowManager does to a flow object (hass/handler/flow_id/
 context) and drives async_step_init through: prefill, valid reconfigure, URL
-collision, unreachable server, rejected key, and the pricing settings (prefill
-+ fixed price / price entity / both). Talks real HTTP to the mock Strata server
-(http://mock-strata:8080) and a local 401 stub.
+collision, unreachable server, rejected key, the pricing settings (prefill
++ fixed price / price entity / both), and the external power sensor
+(prefill + accepted / non-power / unknown entity rejection). Talks real HTTP
+to the mock Strata server (http://mock-strata:8080) and a local 401 stub.
 
 Run with: docker compose exec homeassistant python3 /tests/test_options_flow.py
 Exit code 0 means every check passed.
@@ -31,6 +32,7 @@ from custom_components.strata_monitor.const import (
     CONF_API_KEY,
     CONF_COST_PER_KWH,
     CONF_CURRENCY,
+    CONF_POWER_SENSOR,
     CONF_PRICE_ENTITY,
     CONF_SCAN_INTERVAL,
     CONF_URL,
@@ -56,6 +58,11 @@ ENTRY2 = "01ARZ3NDEKTSV4RRFFQ69G5FB"
 ENTRY3 = "01ARZ3NDEKTSV4RRFFQ69G5FC"  # pricing-configured entry (prefill test only)
 # A non-Strata sensor used as the "price entity" (any sensor id validates).
 PRICE_ENTITY = "sensor.sun_solar_elevation"
+# Entities the power-sensor validation looks up in the fake state machine:
+# a real power sensor, a sensor that is not a power sensor, and one that
+# does not exist at all.
+POWER_ENTITY = "sensor.computer_power"  # device_class=power -> accepted
+NON_POWER_ENTITY = "sensor.battery_level"  # device_class=battery -> rejected
 
 
 class _Unset:
@@ -127,10 +134,33 @@ class FakeConfigEntries:
         return changed
 
 
+class FakeState:
+    """Minimal stand-in for a State object: the config flow only reads
+    .state and .attributes (device_class)."""
+
+    def __init__(self, state: str, attributes: dict):
+        self.state = state
+        self.attributes = attributes
+
+
+class FakeStates:
+    """hass.states stand-in: a tiny registry of pre-set entities."""
+
+    def __init__(self):
+        self._registry: dict[str, FakeState] = {}
+
+    def async_set(self, entity_id: str, state: str, attributes: dict):
+        self._registry[entity_id] = FakeState(state, attributes)
+
+    def get(self, entity_id: str):
+        return self._registry.get(entity_id)
+
+
 class FakeHass:
     def __init__(self, config_entries):
         self.config_entries = config_entries
         self.data = {}
+        self.states = FakeStates()
 
 
 def make_entry(entry_id, title, data, unique_id):
@@ -225,6 +255,7 @@ async def main():
             "scan_interval": 15,
             "cost_per_kwh": 0.20,
             "price_entity": PRICE_ENTITY,
+            "power_sensor": POWER_ENTITY,
             "currency": "EUR",
         },
         "http://mock-strata:8081",
@@ -232,6 +263,10 @@ async def main():
 
     ce = FakeConfigEntries([entry1, entry2, entry3])
     hass = FakeHass(ce)
+    # The power-sensor validation looks entities up in the state machine:
+    # a real power sensor and a sensor that is not one.
+    hass.states.async_set(POWER_ENTITY, "120.5", {"device_class": "power", "unit_of_measurement": "W"})
+    hass.states.async_set(NON_POWER_ENTITY, "85", {"device_class": "battery"})
 
     # Real HTTP session for the flow's validation calls (bypasses hass internals).
     session = aiohttp.ClientSession()
@@ -258,7 +293,7 @@ async def main():
     # sure our (shimmed) voluptuous schema survives that path.
     try:
         fields = probatio.to_field_list(result["data_schema"], custom_serializer=cv.custom_serializer)
-        check("schema serialises for the frontend", isinstance(fields, list) and len(fields) == 6, str(fields)[:200])
+        check("schema serialises for the frontend", isinstance(fields, list) and len(fields) == 7, str(fields)[:200])
     except Exception as err:
         check("schema serialises for the frontend", False, f"{type(err).__name__}: {err}")
 
@@ -326,12 +361,13 @@ async def main():
     check("pricing form renders", result["type"] is FlowResultType.FORM, str(result.get("type")))
     suggested = suggested_from_schema(result["data_schema"])
     check(
-        "pricing prefilled (incl. cost_per_kwh)",
+        "pricing prefilled (incl. cost_per_kwh and power_sensor)",
         suggested == {
             "url": "http://mock-strata:8081",
             "scan_interval": 15,
             "cost_per_kwh": 0.20,
             "price_entity": PRICE_ENTITY,
+            "power_sensor": POWER_ENTITY,
             "currency": "EUR",
         },
         str(suggested),
@@ -383,6 +419,43 @@ async def main():
         and update.get("data", {}).get(CONF_PRICE_ENTITY) == PRICE_ENTITY
         and update.get("data", {}).get(CONF_CURRENCY) == "EUR",
         str(update.get("data")),
+    )
+
+    # --- 10. external power sensor: validated against the state machine ------
+    # The dropdown only offers power sensors, but values that reach the flow
+    # by other means (automations, manual config, a stale registry entry)
+    # must be rejected up front -- a non-power sensor would mis-cost the
+    # entry from day one.
+
+    # 10a. a real power sensor is accepted and stored.
+    flow = make_options_flow(entry2, hass)
+    result = await flow.async_step_init({CONF_URL: MOCK_URL, CONF_SCAN_INTERVAL: 30, CONF_POWER_SENSOR: POWER_ENTITY})
+    check("power sensor accepted", result["type"] is FlowResultType.CREATE_ENTRY, str(result.get("type")))
+    update = ce.updates[-1]
+    check(
+        "power sensor stored",
+        update.get("data", {}).get(CONF_POWER_SENSOR) == POWER_ENTITY,
+        str(update.get("data")),
+    )
+
+    # 10b. an existing sensor that is not a power sensor is rejected.
+    flow = make_options_flow(entry2, hass)
+    result = await flow.async_step_init({CONF_URL: MOCK_URL, CONF_SCAN_INTERVAL: 30, CONF_POWER_SENSOR: NON_POWER_ENTITY})
+    check(
+        "non-power sensor rejected as invalid_power_sensor",
+        result["type"] is FlowResultType.FORM and result.get("errors", {}).get("base") == "invalid_power_sensor",
+        str(result.get("errors")),
+    )
+
+    # 10c. an entity that does not exist at all is rejected the same way.
+    flow = make_options_flow(entry2, hass)
+    result = await flow.async_step_init(
+        {CONF_URL: MOCK_URL, CONF_SCAN_INTERVAL: 30, CONF_POWER_SENSOR: "sensor.no_such_power"}
+    )
+    check(
+        "unknown entity rejected as invalid_power_sensor",
+        result["type"] is FlowResultType.FORM and result.get("errors", {}).get("base") == "invalid_power_sensor",
+        str(result.get("errors")),
     )
 
     await session.close()
