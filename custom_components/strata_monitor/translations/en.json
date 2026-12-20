@@ -142,6 +142,11 @@
       "model_loaded": {
         "name": "Model loaded"
       }
+    },
+    "button": {
+      "reset_totals": {
+        "name": "Reset totals"
+      }
     }
   }
 }

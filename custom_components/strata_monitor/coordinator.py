@@ -12,8 +12,10 @@ from urllib.parse import urlparse
 from homeassistant.config_entries import ConfigEntry, ConfigEntryNotReady
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, HomeAssistant, State, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import StrataApi, StrataApiAuthError
@@ -27,6 +29,7 @@ from .const import (
     DEFAULT_CURRENCY,
     DOMAIN,
     MIN_SCAN_INTERVAL,
+    STORAGE_VERSION,
 )
 from .parser import parse_telemetry
 
@@ -107,11 +110,21 @@ class StrataDataUpdateCoordinator(DataUpdateCoordinator[StrataData]):
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         """Initialise the coordinator."""
-        super().__init__(hass, LOGGER, name=DOMAIN, update_interval=self._interval(entry))
+        super().__init__(
+            hass,
+            LOGGER,
+            name=DOMAIN,
+            update_interval=self._interval(entry),
+            config_entry=entry,
+        )
         self._api = StrataApi.create(
             async_get_clientsession(hass), entry.data.get(CONF_URL, ""), entry.data.get(CONF_API_KEY)
         )
         self._entry = entry
+        # Running totals persist across restarts and reloads in a per-entry
+        # Store; async_restore() runs before the first refresh and
+        # _save_totals() after every successful poll (and after a reset).
+        self._store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
 
         # Optional cost-tracking settings. A price entity (its state is the
         # price per kWh) wins over a fixed price when both are configured.
@@ -121,9 +134,10 @@ class StrataDataUpdateCoordinator(DataUpdateCoordinator[StrataData]):
         self._price_per_kwh: float | None = None
         self._price_entity_unsub = None
 
-        # Energy and cost accumulators. They start at zero whenever the
-        # entry (re)loads and reset again on every restart — Strata keeps
-        # no lifetime energy figure, so these are integration-side totals.
+        # Energy and cost accumulators. Strata keeps no lifetime energy
+        # figure, so these are integration-side totals; they are restored
+        # from self._store on load and saved after every successful poll,
+        # and the reset button zeroes them on demand.
         self._energy_kwh = 0.0
         self._cost_total: float | None = None
         self._last_poll: float | None = None
@@ -145,9 +159,14 @@ class StrataDataUpdateCoordinator(DataUpdateCoordinator[StrataData]):
         """Currency code the cost sensors report in (e.g. "EUR")."""
         return self._currency
 
-    @callback
-    def async_shutdown(self) -> None:
-        """Stop price-entity tracking; called when the config entry unloads."""
+    async def async_shutdown(self) -> None:
+        """Shut down when the config entry unloads.
+
+        Passing config_entry to the base class registers this as an
+        unload callback; the base implementation cancels scheduled
+        refreshes, and we also stop price-entity tracking.
+        """
+        await super().async_shutdown()
         if self._price_entity_unsub is not None:
             self._price_entity_unsub()
             self._price_entity_unsub = None
@@ -188,6 +207,61 @@ class StrataDataUpdateCoordinator(DataUpdateCoordinator[StrataData]):
     @staticmethod
     def _interval(entry: ConfigEntry) -> timedelta:
         return timedelta(seconds=max(entry.data.get(CONF_SCAN_INTERVAL, 30), MIN_SCAN_INTERVAL))
+
+    async def async_restore(self) -> None:
+        """Restore the running totals saved by a previous run, if any.
+
+        Called before the first refresh so the first poll integrates onto
+        restored baselines instead of starting from zero. A missing store
+        leaves the totals at zero; Store itself handles corrupt files, and
+        anything unexpected (unreadable, future schema version) is logged
+        and skipped so entry setup always succeeds.
+        """
+        try:
+            stored = await self._store.async_load()
+        except (HomeAssistantError, NotImplementedError):
+            LOGGER.warning("Could not load stored Strata totals; starting fresh", exc_info=True)
+            return
+        if not isinstance(stored, dict):
+            return
+        energy = stored.get("energy_kwh")
+        cost = stored.get("cost_total")
+        tracked = stored.get("tracked_tokens")
+        last = stored.get("last_tokens")
+        if isinstance(energy, (int, float)):
+            self._energy_kwh = float(energy)
+        if isinstance(cost, (int, float)):
+            self._cost_total = float(cost)
+        if isinstance(tracked, (int, float)):
+            self._tracked_tokens = int(tracked)
+        if isinstance(last, (int, float)):
+            # The server's lifetime token counters keep running while HA
+            # is down, so the restored baseline keeps the cost-per-100k
+            # window continuous (the max(0, ...) clamp in _async_update_data
+            # covers server-side counter resets).
+            self._last_tokens = int(last)
+
+    def _store_payload(self) -> dict[str, Any]:
+        """The running totals as a JSON-safe storage payload."""
+        return {
+            "energy_kwh": self._energy_kwh,
+            "cost_total": self._cost_total,
+            "tracked_tokens": self._tracked_tokens,
+            "last_tokens": self._last_tokens,
+        }
+
+    async def _save_totals(self) -> None:
+        """Persist the running totals.
+
+        Store.async_save already logs and swallows write errors; this
+        guard keeps any other unexpected failure from failing the poll
+        that just succeeded — the totals are a nice-to-have, the
+        telemetry is not.
+        """
+        try:
+            await self._store.async_save(self._store_payload())
+        except Exception:
+            LOGGER.warning("Could not persist Strata totals", exc_info=True)
 
     async def async_config_entry_first_refresh(self) -> None:
         """Run the first refresh, tolerating a server that isn't up yet.
@@ -251,4 +325,26 @@ class StrataDataUpdateCoordinator(DataUpdateCoordinator[StrataData]):
         data.tokens_tracked = self._tracked_tokens
         data.price_per_kwh = self._price_per_kwh
         data.currency = self._currency
+        # Persist the running totals so they survive restarts and reloads.
+        await self._save_totals()
         return data
+
+    async def async_reset_totals(self) -> None:
+        """Zero the running totals and persist the reset.
+
+        Called by the reset button entity. The energy integration and the
+        token window both re-base, so the next poll starts a fresh window
+        instead of integrating across the reset. Cost reads 0.0 while a
+        price is known (an honest zero), and unknown otherwise.
+        """
+        self._energy_kwh = 0.0
+        self._cost_total = 0.0 if self._price_per_kwh is not None else None
+        self._tracked_tokens = 0
+        self._last_tokens = None
+        self._last_poll = None
+        if self.data is not None:
+            self.data.energy_kwh = self._energy_kwh
+            self.data.cost_total = self._cost_total
+            self.data.tokens_tracked = self._tracked_tokens
+            self.async_set_updated_data(self.data)
+        await self._save_totals()

@@ -31,3 +31,8 @@ ENDPOINT_TELEMETRY: Final = "/v1/telemetry"
 
 # Request timeout for the telemetry poll (seconds).
 REQUEST_TIMEOUT: Final = 10
+
+# Storage schema version for the per-entry running-totals store
+# (.storage/strata_monitor.<entry_id>): energy, cost and the token window
+# the cost sensors accumulate over. Bump when the payload shape changes.
+STORAGE_VERSION: Final = 1

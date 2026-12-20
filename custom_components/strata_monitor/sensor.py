@@ -47,9 +47,10 @@ def _cost_per_100k(data: StrataData) -> float | None:
 
     Strata reports no cost figure, so this divides the integration's
     accrued energy cost by the tokens counted over the same window —
-    both accumulate and reset together, so the ratio stays honest
-    across restarts. The figure is comparable against paid API pricing
-    (which is quoted per 1M tokens, or per 100k for smaller models).
+    both persist and reset together (the reset button zeroes them), so
+    the ratio stays honest across restarts and reloads. The figure is
+    comparable against paid API pricing (which is quoted per 1M tokens,
+    or per 100k for smaller models).
     """
     if data.cost_total is None or data.tokens_tracked <= 0:
         return None
@@ -262,8 +263,9 @@ SENSOR_TYPES: tuple[StrataSensorEntityDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
     # -- cost tracking (integration-side; Strata reports none) --------------
-    # Energy accrues from the GPU power reading between polls and resets
-    # whenever the entry (re)loads; cost accrues only while a price is
+    # Energy accrues from the GPU power reading between polls; energy and
+    # cost persist per config entry across restarts and reloads, and the
+    # reset button zeroes them. Cost accrues only while a price is
     # configured. The monetary sensors report in the entry's currency,
     # which StrataSensor supplies as the unit (see below).
     StrataSensorEntityDescription(
