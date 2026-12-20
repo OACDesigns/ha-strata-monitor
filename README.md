@@ -23,8 +23,17 @@ its telemetry as HA sensors.
   *Strata @ &lt;host&gt;* device, so one server reads as one device.
 - **Multiple servers** — add the integration more than once (one config
   entry per server); each entry gets its own device and its own entities.
-- **Reconfigure** — change the URL, API key or poll interval of an existing
-  entry after setup; the new values are validated against the server first.
+- **Reconfigure** — change the URL, API key, poll interval or cost-tracking
+  settings of an existing entry after setup; the new values are validated
+  against the server first.
+- **Cost tracking** — optional energy and cost sensors: the integration
+  integrates the GPU's power draw into kWh and, given a price, turns that
+  into money (a fixed price per kWh, or a price sensor from elsewhere in
+  Home Assistant).
+- **Totals that survive restarts** — the energy, cost and token counters
+  are persisted per config entry and keep counting across Home Assistant
+  restarts and entry reloads; a **Reset totals** button zeroes them
+  whenever you want a fresh baseline.
 
 All data is polled from Strata's local HTTP API on your LAN. No cloud, no
 external dependencies.
@@ -58,6 +67,9 @@ tell a bad key apart from an unreachable server.
 | `gpu_temp` | `devices[0].temp` | GPU temperature (°C) |
 | `gpu_power` | `devices[0].power` | GPU power draw (W) |
 | `ram_used` | `ram.used` | System RAM used |
+| `gpu_energy_used` | *(computed)* | Energy accrued from the GPU power reading (kWh) |
+| `total_cost` | *(computed)* | Cost accrued while a price is configured |
+| `cost_per_100k_tokens` | *(computed)* | Average cost per 100k tokens (see [Cost tracking](#cost-tracking)) |
 | `connection` | *(coordinator)* | `connected` or `unreachable` (diagnostic) |
 
 Diagnostic sensors (hidden by default — enable their entities to see them):
@@ -85,21 +97,50 @@ Binary sensor:
 | --- | --- | --- |
 | `model_loaded` | `model.loaded` | On while the model is resident |
 
+Button:
+
+| Entity (ID suffix) | Description |
+| --- | --- |
+| `reset_totals` | Zeroes the entry's energy, cost and token counters (see [Cost tracking](#cost-tracking)) |
+
 All entities hang off a single **Strata @ &lt;host&gt;** device — the
 Strata server this config entry polls — so they show up grouped
 together in the UI rather than scattered across the entity list.
-Entity IDs are derived from the entity names (e.g.
-`sensor.decode_rate`); entities that are already registered keep
-their existing IDs across updates.
+Because each server is its own device, entity IDs carry the server's
+name — `sensor.strata_<server>_<entity>`, e.g.
+`sensor.strata_mock_strata_8080_decode_rate` — and entities that are
+already registered keep their existing IDs across updates.
 
 Sensors that cannot find their value in Strata's response simply stay `unknown`
 rather than erroring — the snapshot schema varies between Strata versions, and
 the parser keeps null distinct from zero.
 
-## Installation via HACS
+## Installation
 
-1. In HACS, add this repository as a custom repository
-   (category: *Integration*).
+### Home Assistant Marketplace (2026.11 and later)
+
+HACS ships with Home Assistant as the built-in **Marketplace**
+(**Settings → Marketplace**) starting with Home Assistant 2026.11.
+
+[![Open Strata Monitor in the Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=OACDesigns&repository=ha-strata-monitor&category=integration)
+
+1. Click the badge above — it opens this repository in your Marketplace —
+   or open **Settings → Marketplace** yourself.
+2. If the repository is not in the catalog yet, add it as a custom
+   repository in the Marketplace (`https://github.com/OACDesigns/ha-strata-monitor`,
+   category: *Integration*).
+3. Install **Strata Monitor** and restart Home Assistant.
+4. Click the badge below to start setup, or go to **Settings → Devices &
+   Services → Add Integration** and search for "Strata Monitor".
+
+[![Add Strata Monitor to Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=strata_monitor)
+
+### HACS (older Home Assistant versions)
+
+[![Open Strata Monitor in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=OACDesigns&repository=ha-strata-monitor&category=integration)
+
+1. Click the badge above — it opens this repository in HACS — or add the
+   repository as a custom repository in HACS (category: *Integration*).
 2. Install **Strata Monitor** from the sidebar.
 3. Restart Home Assistant.
 4. Go to **Settings → Devices & Services → Add Integration** and search for
@@ -131,17 +172,21 @@ Copy `custom_components/strata_monitor/` into your Home Assistant
 | URL | `http://127.0.0.1:8080` | Base URL of the Strata server |
 | API key | *(empty)* | Bearer token, if the server is key-gated |
 | Scan interval | 30 s | How often to poll (min 10 s) |
+| Price per kWh | *(empty)* | Fixed electricity price for cost tracking |
+| Price sensor | *(empty)* | A sensor whose state is the price per kWh; wins over the fixed price |
+| Currency | `EUR` | ISO code the cost sensors report in |
 
 ### Reconfiguring
 
-To change the URL, API key or poll interval of an existing entry, go to
-**Settings → Devices & Services**, open the Strata entry and choose
-**Reconfigure**. The form is prefilled with the current values; whatever you
-submit is probed against the server before it is saved, so a typo'd URL or a
-wrong key is rejected with a clear error instead of leaving the entry polling
-a dead endpoint. On success the entry reloads and the coordinator picks up
-the new values immediately. Pointing an entry at a URL another entry already
-uses is rejected — each server gets exactly one entry.
+To change the URL, API key, poll interval or cost-tracking settings of an
+existing entry, go to **Settings → Devices & Services**, open the Strata
+entry and choose **Reconfigure**. The form is prefilled with the current
+values; whatever you submit is probed against the server before it is
+saved, so a typo'd URL or a wrong key is rejected with a clear error
+instead of leaving the entry polling a dead endpoint. On success the entry
+reloads and the coordinator picks up the new values immediately. Pointing
+an entry at a URL another entry already uses is rejected — each server
+gets exactly one entry.
 
 ### Multiple Strata servers
 
@@ -149,6 +194,49 @@ Add the integration once per server (**Settings → Devices & Services → Add
 Integration → Strata Monitor**). Each config entry is a separate server:
 separate device, separate entities, separate poll interval. Entity unique
 ids are scoped per entry, so two servers never fight over the same entity.
+
+## Cost tracking
+
+Strata itself reports no energy or cost figures — the telemetry snapshot
+carries GPU power and lifetime token counters, not money. Strata Monitor
+computes the rest, per config entry, from what it already polls:
+
+- **Energy** — between each successful poll, the GPU's power reading is
+  integrated over the elapsed time (W·s → kWh) and added to a running
+  total. If a poll fails, the reading is missing, or the server rejects
+  the key, the accumulator re-bases instead of integrating across a gap
+  it knows nothing about.
+- **Price** — set either a fixed **price per kWh** or a **price sensor**:
+  any sensor in Home Assistant whose state is the current price per kWh
+  (an electricity tariff sensor, a utility-meter helper, a template). The
+  price sensor wins when both are configured, and its state is followed
+  live, so cost keeps up with price changes between polls. A price sensor
+  that is unavailable, unknown or negative counts as "no price right now".
+- **Cost** — energy × price, accrued only while a price is known.
+  `Total cost` is the running monetary total; `Cost per 100k tokens`
+  divides the accrued cost by the tokens processed over the *same* window
+  (counted from the server's prompt + output token counters), so the
+  figure is an honest average you can compare against paid API pricing,
+  which is quoted per 1M (or 100k) tokens.
+- **Currency** — the monetary sensors report in the entry's currency code
+  (default `EUR`, upper-cased on submit); the energy sensor is always kWh.
+
+Both totals are integration-side accumulators, and both **survive
+restarts**: after every poll they are written to a small per-entry store
+in `.storage/`, so a Home Assistant restart, an entry reload or a
+reconfiguration picks up exactly where the counters left off. A fresh
+install still starts at zero — Strata keeps no lifetime energy figure to
+resume from — but from then on the totals only move forward.
+
+To start over on purpose, open the entry's device and press the
+**Reset totals** button: it zeroes the energy, cost and token counters
+(in memory and on disk) and begins a fresh integration window. That is
+the right move after, say, changing your electricity price and not
+wanting the old rate folded into the running average.
+
+Without any price configured, the energy sensor still accumulates while
+the two cost sensors stay `unknown` — set a price and they pick up from
+the energy already counted.
 
 ## Local testing
 
@@ -170,9 +258,10 @@ requirements beyond Home Assistant itself (`aiohttp` ships with HA).
 
 ```
 custom_components/strata_monitor/
-├── __init__.py          # entry setup / teardown
+├── __init__.py          # entry setup / teardown / store cleanup
 ├── api.py               # async HTTP client for /v1/telemetry
 ├── binary_sensor.py     # model-loaded binary sensor
+├── button.py            # reset-totals button entity
 ├── config_flow.py       # UI configuration + connectivity/auth validation
 ├── const.py             # constants
 ├── coordinator.py       # DataUpdateCoordinator polling the one endpoint
@@ -182,6 +271,17 @@ custom_components/strata_monitor/
 ├── strings.json
 └── translations/en.json
 ```
+
+End-to-end test harnesses live in [`tests/`](tests/) and run inside the
+Home Assistant container against the mock server — see
+[`tests/README.md`](tests/README.md).
+
+## AI assistance
+
+This project was built with AI assistance: the implementation, tests and
+documentation were written with an AI coding agent, then reviewed, run
+and debugged by hand against a live Home Assistant instance and a real
+Strata server. Issues, feature requests and pull requests are welcome.
 
 ## License
 

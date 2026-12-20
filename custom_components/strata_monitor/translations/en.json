@@ -7,7 +7,10 @@
         "data": {
           "url": "Strata server URL",
           "api_key": "API key (optional)",
-          "scan_interval": "Poll interval in seconds"
+          "scan_interval": "Poll interval in seconds",
+          "cost_per_kwh": "Price per kWh (optional)",
+          "price_entity": "Price sensor (optional)",
+          "currency": "Currency (e.g. EUR)"
         }
       }
     },
@@ -23,11 +26,14 @@
     "step": {
       "init": {
         "title": "Reconfigure Strata",
-        "description": "Change the server URL, API key or poll interval. The new values are validated against the server before they are saved; the integration reloads afterwards.",
+        "description": "Change the server URL, API key, poll interval or cost-tracking settings. The new values are validated against the server before they are saved; the integration reloads afterwards.",
         "data": {
           "url": "Strata server URL",
           "api_key": "API key (optional)",
-          "scan_interval": "Poll interval in seconds"
+          "scan_interval": "Poll interval in seconds",
+          "cost_per_kwh": "Price per kWh (optional)",
+          "price_entity": "Price sensor (optional)",
+          "currency": "Currency (e.g. EUR)"
         }
       }
     },
@@ -121,11 +127,25 @@
       },
       "connection": {
         "name": "Connection status"
+      },
+      "energy_total": {
+        "name": "GPU energy used"
+      },
+      "cost_total": {
+        "name": "Total cost"
+      },
+      "cost_per_100k_tokens": {
+        "name": "Cost per 100k tokens"
       }
     },
     "binary_sensor": {
       "model_loaded": {
         "name": "Model loaded"
+      }
+    },
+    "button": {
+      "reset_totals": {
+        "name": "Reset totals"
       }
     }
   }

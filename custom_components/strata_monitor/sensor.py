@@ -19,7 +19,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import migrate_legacy_unique_ids
-from .const import DOMAIN
+from .const import DOMAIN, TOKENS_PER_COST_UNIT
 from .coordinator import StrataData, StrataDataUpdateCoordinator
 
 _MIB = 1024 * 1024
@@ -40,6 +40,21 @@ def _idle_rate(data: StrataData, rate: float | None) -> float | None:
     if data.active_requests == 0:
         return 0.0
     return None
+
+
+def _cost_per_100k(data: StrataData) -> float | None:
+    """Average cost per 100k tokens, or None until a price is known.
+
+    Strata reports no cost figure, so this divides the integration's
+    accrued energy cost by the tokens counted over the same window —
+    both persist and reset together (the reset button zeroes them), so
+    the ratio stays honest across restarts and reloads. The figure is
+    comparable against paid API pricing (which is quoted per 1M tokens,
+    or per 100k for smaller models).
+    """
+    if data.cost_total is None or data.tokens_tracked <= 0:
+        return None
+    return data.cost_total * TOKENS_PER_COST_UNIT / data.tokens_tracked
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -247,6 +262,36 @@ SENSOR_TYPES: tuple[StrataSensorEntityDescription, ...] = (
         value_fn=lambda data: data.output_tokens_total,
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
+    # -- cost tracking (integration-side; Strata reports none) --------------
+    # Energy accrues from the GPU power reading between polls; energy and
+    # cost persist per config entry across restarts and reloads, and the
+    # reset button zeroes them. Cost accrues only while a price is
+    # configured. The monetary sensors report in the entry's currency,
+    # which StrataSensor supplies as the unit (see below).
+    StrataSensorEntityDescription(
+        key="energy_total",
+        translation_key="energy_total",
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        native_unit_of_measurement="kWh",
+        suggested_display_precision=4,
+        value_fn=lambda data: data.energy_kwh,
+    ),
+    StrataSensorEntityDescription(
+        key="cost_total",
+        translation_key="cost_total",
+        device_class=SensorDeviceClass.MONETARY,
+        state_class=SensorStateClass.TOTAL,
+        suggested_display_precision=4,
+        value_fn=lambda data: data.cost_total,
+    ),
+    StrataSensorEntityDescription(
+        key="cost_per_100k_tokens",
+        translation_key="cost_per_100k_tokens",
+        device_class=SensorDeviceClass.MONETARY,
+        suggested_display_precision=4,
+        value_fn=_cost_per_100k,
+    ),
     # -- instance ----------------------------------------------------------
     StrataSensorEntityDescription(
         key="uptime",
@@ -293,6 +338,20 @@ class StrataSensor(CoordinatorEntity[StrataDataUpdateCoordinator], SensorEntity)
         self._attr_has_entity_name = True
         # All of the entry's entities hang off the one Strata server device.
         self._attr_device_info = coordinator.device_info
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        """Return the sensor's unit of measurement.
+
+        Monetary sensors report in the entry's configured currency code
+        (e.g. "EUR"), which isn't known when the descriptions are defined;
+        every other sensor uses the static unit from its description.
+        """
+        if self.entity_description.native_unit_of_measurement is not None:
+            return self.entity_description.native_unit_of_measurement
+        if self.entity_description.device_class == SensorDeviceClass.MONETARY:
+            return self.coordinator.currency
+        return None
 
     @callback
     def _handle_coordinator_update(self) -> None:

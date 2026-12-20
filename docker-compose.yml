@@ -43,6 +43,8 @@ services:
     volumes:
       - ha-config:/config
       - ./custom_components/strata_monitor:/config/custom_components/strata_monitor:ro
+      # Test harnesses, mounted read-only at /tests (see tests/README.md).
+      - ./tests:/tests:ro
 
 volumes:
   ha-config:
