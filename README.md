@@ -1,7 +1,7 @@
 # Strata Monitor
 
-A [Home Assistant](https://www.home-assistant.io/) custom integration that monitors a
-local [Strata](https://github.com/Niko1221/Strata) AI inference instance and exposes
+A <a href="https://www.home-assistant.io/" target="_blank" rel="noopener noreferrer">Home Assistant</a> custom integration that monitors a
+local <a href="https://github.com/Niko1221/Strata" target="_blank" rel="noopener noreferrer">Strata</a> AI inference instance and exposes
 its telemetry as HA sensors.
 
 ## Features
@@ -124,7 +124,7 @@ the parser keeps null distinct from zero.
 HACS ships with Home Assistant as the built-in **Marketplace**
 (**Settings → Marketplace**) starting with Home Assistant 2026.11.
 
-[![Open Strata Monitor in the Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=OACDesigns&repository=ha-strata-monitor&category=integration)
+<a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=OACDesigns&repository=ha-strata-monitor&category=integration" target="_blank" rel="noopener noreferrer"><img src="https://my.home-assistant.io/badges/marketplace_repository.svg" alt="Open Strata Monitor in the Marketplace"></a>
 
 1. Click the badge above — it opens this repository in your Marketplace —
    or open **Settings → Marketplace** yourself.
@@ -135,11 +135,11 @@ HACS ships with Home Assistant as the built-in **Marketplace**
 4. Click the badge below to start setup, or go to **Settings → Devices &
    Services → Add Integration** and search for "Strata Monitor".
 
-[![Add Strata Monitor to Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=strata_monitor)
+<a href="https://my.home-assistant.io/redirect/config_flow_start/?domain=strata_monitor" target="_blank" rel="noopener noreferrer"><img src="https://my.home-assistant.io/badges/config_flow_start.svg" alt="Add Strata Monitor to Home Assistant"></a>
 
 ### HACS (older Home Assistant versions)
 
-[![Open Strata Monitor in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=OACDesigns&repository=ha-strata-monitor&category=integration)
+<a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=OACDesigns&repository=ha-strata-monitor&category=integration" target="_blank" rel="noopener noreferrer"><img src="https://my.home-assistant.io/badges/hacs_repository.svg" alt="Open Strata Monitor in HACS"></a>
 
 1. Click the badge above — it opens this repository in HACS — or add the
    repository as a custom repository in HACS (category: *Integration*).
