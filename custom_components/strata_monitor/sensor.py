@@ -24,6 +24,14 @@ from .coordinator import StrataData, StrataDataUpdateCoordinator
 
 _MIB = 1024 * 1024
 
+# Sensors whose lifetime totals must survive a brief server outage. The
+# coordinator flips every entity to "unavailable" the moment a poll fails,
+# which would punch holes in the cost/energy history while the Strata host
+# sleeps. These sensors — and the connection diagnostic, whose whole job is
+# to report outages — stay available and keep their last reading instead;
+# everything else falls back to the coordinator's default behaviour.
+_RETAINED_KEYS = frozenset({"energy_total", "cost_total", "cost_per_100k_tokens"})
+
 
 def _idle_rate(data: StrataData, rate: float | None) -> float | None:
     """Return the measured token rate, or 0 when the server is idle.
@@ -338,6 +346,27 @@ class StrataSensor(CoordinatorEntity[StrataDataUpdateCoordinator], SensorEntity)
         self._attr_has_entity_name = True
         # All of the entry's entities hang off the one Strata server device.
         self._attr_device_info = coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        """Stay available while there is still a value to report.
+
+        The coordinator marks every entity unavailable as soon as a poll
+        fails. For the lifetime totals that would erase the last reading and
+        leave a hole in the history, so those sensors keep their last value
+        for as long as a snapshot exists to read from. The connection
+        diagnostic is available too — it is the one sensor whose job is to
+        report the outage itself ("unreachable") rather than go quiet.
+        Everything else keeps the coordinator's default behaviour.
+        """
+        if self.entity_description.key in _RETAINED_KEYS:
+            # A snapshot is retained by the coordinator across failures, so
+            # "we have something to show" is exactly "data is not None"; the
+            # last_update_success term covers the pre-first-poll window.
+            return self.coordinator.last_update_success or self.coordinator.data is not None
+        if self.entity_description.key == "connection":
+            return True
+        return super().available
 
     @property
     def native_unit_of_measurement(self) -> str | None:
