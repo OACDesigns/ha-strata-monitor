@@ -67,6 +67,11 @@ docker-compose.yml   dev stack: HA 2026.12.2 + mock-strata
    `git tag vX.Y.Z`, and `gh release create` himself. There is no `gh` CLI on
    the host and no long-lived HA token — use the GitHub REST API via web
    fetch for repo queries when needed.
+   **Exception:** the `/release` skill (`.opencode/skills/release/`) is the
+   agreed path for tagging. It may bump the manifest, commit on `main`, and
+   create + push the `vX.Y.Z` tag — but only when the user explicitly asks
+   for a release and has approved the version; it never merges `dev` or
+   creates the GitHub release itself.
 5. **Tests must run for collaborators with no special access:** everything a
    harness needs lives in the repo and runs inside the HA container via
    `docker compose`. No sensitive info, no host-specific paths, no network
