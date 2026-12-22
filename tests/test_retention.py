@@ -14,13 +14,24 @@ asleep, network down) and comes back:
     energy window across the outage (no jump when the server returns), and
     the persisted totals are untouched by the outage
   * recovery writes fresh values with no gap
+  * a price-entity update during an outage does not flip sensor
+    availability: the price push used to go through
+    async_set_updated_data, which forces the poll outcome back to
+    "success" and resurrects every non-retained sensor with its stale
+    pre-outage reading; electricity price entities update on a ~15-minute
+    cadence, which is exactly the flicker period users reported
 
 Part 1 is a pure entity-level check (a fake coordinator, no network): it pins
 the exact availability / value semantics of every sensor description.
 Part 2 drives the real DataUpdateCoordinator against the mock Strata server,
 then swaps its API client for a dead port to simulate the outage.
+Part 3 is the price-entity regression: with a price entity configured, a
+price push while connected still updates the snapshot and notifies listeners
+immediately, while a price push during an outage re-prices the snapshot
+without resurrecting availability or accruing energy / cost across the
+push -- and the pushed price survives recovery.
 
-Uses synthetic entry ids and a throwaway temp config directory, like the
+Uses synthetic entry ids and throwaway temp config directories, like the
 other harnesses.
 
 Run with: docker compose exec homeassistant python3 /tests/test_retention.py
@@ -53,7 +64,8 @@ from custom_components.strata_monitor.api import StrataApi
 from custom_components.strata_monitor.const import DOMAIN, TOKENS_PER_COST_UNIT
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.core import CoreState
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import CoreState, Event, State
 
 from custom_components.strata_monitor.coordinator import StrataData, StrataDataUpdateCoordinator
 from custom_components.strata_monitor.sensor import StrataSensor
@@ -70,6 +82,14 @@ ENTRY = "01ARZ3NDEKTSV4RRFFQ69G5FE"
 PRICE = 0.25
 # One hour of fake time between polls: power[W] * 3600 s / 3_600_000 = kWh.
 FAKE_HOUR = 3600.0
+# Part three's price-entity fixture: its own synthetic entry id, a price
+# entity seeded at 0.30, pushed 0.35 while connected and 0.40 during the
+# outage. Every push is asserted against, so the numbers stay visible.
+PRICE_ENTRY = "01ARZ3NDEKTSV4RRFFQ69G5FA"
+PRICE_ENTITY = "sensor.electricity_price"
+PRICE_SEEDED = 0.30
+PRICE_PUSH_LIVE = 0.35
+PRICE_PUSH_OUTAGE = 0.40
 
 # The sensors whose last reading must survive an outage (sensor.py's contract).
 RETAINED = ("energy_total", "gpu_cost_total", "cost_total", "cost_per_100k_tokens")
@@ -102,13 +122,32 @@ class FakeConfig:
         return os.path.join(self.config_dir, *parts)
 
 
-class FakeBus:
-    """hass.bus stand-in: listens are no-ops that hand back an unsubscribe."""
+class FakeStates:
+    """hass.states stand-in: the coordinator only ever .get()s entity ids
+    (the price entity and, when configured, the external power sensor)."""
 
-    def async_listen(self, event_type, listener):
+    def __init__(self) -> None:
+        self._states: dict[str, State] = {}
+
+    def get(self, entity_id: str) -> State | None:
+        return self._states.get(entity_id)
+
+    def set(self, entity_id: str, state: State) -> None:
+        self._states[entity_id] = state
+
+
+class FakeBus:
+    """hass.bus stand-in: listens are no-ops that hand back an unsubscribe.
+
+    async_listen must tolerate keyword arguments: HA's keyed state-change
+    tracker passes event_filter= when it registers, and the coordinator's
+    price-entity tracking goes through that tracker.
+    """
+
+    def async_listen(self, event_type, listener, **kwargs):
         return lambda: None
 
-    def async_listen_once(self, event_type, listener):
+    def async_listen_once(self, event_type, listener, **kwargs):
         return lambda: None
 
     def async_fire(self, event_type, **kwargs):
@@ -123,6 +162,7 @@ class FakeHass:
         self.config = FakeConfig(config_dir)
         self.data: dict = {}
         self.bus = FakeBus()
+        self.states = FakeStates()
         self.loop = loop
         self.state = CoreState.running
         self.is_stopping = False
@@ -180,6 +220,37 @@ def make_entry() -> ConfigEntry:
     )
 
 
+def make_price_entry() -> ConfigEntry:
+    """The price-entity variant of make_entry: no fixed price, a price
+    entity whose state is the price per kWh, and its own synthetic entry
+    id so it cannot collide with parts one and two's storage."""
+    return ConfigEntry(
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        data={
+            "url": MOCK_URL,
+            "api_key": None,
+            "scan_interval": 3600,  # long interval: no timer fires mid-test
+            "price_entity": PRICE_ENTITY,
+            "currency": "EUR",
+        },
+        disabled_by=None,
+        discovery_keys=MappingProxyType({}),
+        domain=DOMAIN,
+        entry_id=PRICE_ENTRY,
+        minor_version=1,
+        modified_at=None,
+        options={},
+        pref_disable_new_entities=None,
+        pref_disable_polling=None,
+        source="user",
+        state=ConfigEntryState.LOADED,
+        subentries_data=None,
+        title=f"Strata @ {MOCK_URL}",
+        unique_id=MOCK_URL,
+        version=1,
+    )
+
+
 def store_path(config_dir: str, entry_id: str) -> str:
     """Where HA's Store writes this entry's totals (no .json suffix)."""
     return os.path.join(config_dir, ".storage", f"{DOMAIN}.{entry_id}")
@@ -197,9 +268,22 @@ async def first_refresh(coord, entry):
     object.__setattr__(entry, "state", ConfigEntryState.LOADED)
 
 
-def build_sensors(coordinator) -> dict[str, StrataSensor]:
+def build_sensors(coordinator, entry_id: str = ENTRY) -> dict[str, StrataSensor]:
     """One StrataSensor per description, keyed by sensor key."""
-    return {d.key: StrataSensor(coordinator, ENTRY, d) for d in sensor_mod.SENSOR_TYPES}
+    return {d.key: StrataSensor(coordinator, entry_id, d) for d in sensor_mod.SENSOR_TYPES}
+
+
+def price_event(old: float, new: float) -> Event:
+    """An EVENT_STATE_CHANGED event carrying a price-entity push -- the
+    shape HA's state-change tracker hands the coordinator's callback."""
+    return Event(
+        EVENT_STATE_CHANGED,
+        {
+            "entity_id": PRICE_ENTITY,
+            "old_state": State(PRICE_ENTITY, str(old)),
+            "new_state": State(PRICE_ENTITY, str(new)),
+        },
+    )
 
 
 def fixture_data() -> StrataData:
@@ -495,6 +579,206 @@ async def main():
             "gpu_cost accrues on top of the retained total",
             math.isclose(coord.data.gpu_cost_total, gpu_cost_before + kwh * PRICE, rel_tol=1e-9),
             f"gpu_cost={coord.data.gpu_cost_total!r}",
+        )
+    finally:
+        # --- cleanup ---------------------------------------------------------------
+        await session.close()
+        shutil.rmtree(config_dir)
+
+    # --- 3. price-entity push during an outage, real machinery ---------------------
+    # The regression this pins: the price push used to go through
+    # async_set_updated_data, which forces last_update_success back to True --
+    # resurrecting every non-retained sensor with its stale pre-outage reading
+    # on the price entity's ~15-minute update cadence, until the next failed
+    # poll flipped them unavailable again. The fix re-prices the snapshot and
+    # notifies the listeners directly, leaving the poll outcome alone.
+    loop = asyncio.get_running_loop()
+    config_dir = tempfile.mkdtemp(prefix="strata-price-")
+    hass = FakeHass(config_dir, loop)
+    hass.states.set(PRICE_ENTITY, State(PRICE_ENTITY, str(PRICE_SEEDED)))
+
+    # Part two closed its session in its finally; this part gets its own.
+    session = aiohttp.ClientSession()
+    coord_mod.async_get_clientsession = lambda hass_arg, **kwargs: session
+    clock = FakeClock()
+    coord_mod.time = clock
+
+    entry = make_price_entry()
+    try:
+        coord = StrataDataUpdateCoordinator(hass, entry)
+        check(
+            "the seeded price entity is read at construction",
+            coord._price_per_kwh == PRICE_SEEDED,
+            f"price={coord._price_per_kwh!r}",
+        )
+        check(
+            "price-entity tracking registers without crashing",
+            coord._price_entity_unsub is not None,
+        )
+        await coord.async_restore()
+        await first_refresh(coord, entry)
+
+        # Count listener notifications; polls notify too, so clear the list
+        # right before each push to attribute notifications to the push.
+        pushes = []
+
+        def listener():
+            pushes.append(1)
+
+        coord.async_add_listener(listener)
+
+        # One hour of accrual at the seeded price, so the outage has
+        # something to retain. The mock's lifetime token counters are
+        # integers that tick with real time; the small sleep lets them
+        # move between the two polls (production polls are 10-30 s apart).
+        await asyncio.sleep(0.25)
+        clock.advance(FAKE_HOUR)
+        await coord.async_refresh()
+        check(
+            "the accrual poll succeeded and totals are non-zero",
+            coord.last_update_success
+            and coord.data.energy_kwh > 0.0
+            and coord.data.gpu_cost_total is not None
+            and coord.data.gpu_cost_total > 0.0
+            and coord.data.price_per_kwh == PRICE_SEEDED,
+            f"energy={coord.data.energy_kwh!r} cost={coord.data.gpu_cost_total!r}",
+        )
+        energy_before = coord.data.energy_kwh
+        gpu_cost_before = coord.data.gpu_cost_total
+        cost_before = coord.data.cost_total
+        ratio_before = coord.data.cost_total * TOKENS_PER_COST_UNIT / coord.data.tokens_tracked
+
+        # A price push while connected: still re-prices the snapshot and
+        # notifies the sensors immediately -- that behaviour must not change.
+        pushes.clear()
+        coord._async_price_entity_changed(price_event(PRICE_SEEDED, PRICE_PUSH_LIVE))
+        check(
+            "connected price push re-prices the snapshot immediately",
+            coord._price_per_kwh == PRICE_PUSH_LIVE
+            and coord.data.price_per_kwh == PRICE_PUSH_LIVE,
+            f"price={coord.data.price_per_kwh!r}",
+        )
+        check(
+            "connected price push notifies listeners immediately",
+            len(pushes) == 1,
+            f"notifications={len(pushes)}",
+        )
+        check(
+            "connected price push keeps the poll outcome successful",
+            coord.last_update_success,
+        )
+
+        # The outage: swap the API client for a port nothing listens on.
+        # Every connect is refused at once -- the shape of an asleep host.
+        dead_api = StrataApi.create(session, DEAD_URL, None)
+        live_api = coord._api
+        coord._api = dead_api
+        await coord.async_refresh()
+        check(
+            "the failed poll marks the coordinator unsuccessful",
+            not coord.last_update_success,
+        )
+
+        # --- the core regression: a price push during the outage -------------
+        pushes.clear()
+        coord._async_price_entity_changed(price_event(PRICE_PUSH_LIVE, PRICE_PUSH_OUTAGE))
+        check(
+            "outage price push does not flip the poll outcome (the regression)",
+            not coord.last_update_success,
+            f"last_update_success={coord.last_update_success}",
+        )
+        check(
+            "outage price push re-prices the snapshot for the next window",
+            coord._price_per_kwh == PRICE_PUSH_OUTAGE
+            and coord.data.price_per_kwh == PRICE_PUSH_OUTAGE,
+            f"price={coord.data.price_per_kwh!r}",
+        )
+        check(
+            "outage price push still notifies listeners",
+            len(pushes) == 1,
+            f"notifications={len(pushes)}",
+        )
+        check(
+            "outage price push accrues nothing (no energy or cost from the push)",
+            coord.data.energy_kwh == energy_before
+            and coord.data.gpu_cost_total == gpu_cost_before,
+            f"energy={coord.data.energy_kwh!r} cost={coord.data.gpu_cost_total!r}",
+        )
+        outage_sensors = build_sensors(coord, PRICE_ENTRY)
+        for key in RETAINED:
+            check(
+                f"{key}: available with its last value after the price push",
+                outage_sensors[key].available,
+                f"value={outage_sensors[key].native_value!r}",
+            )
+        check(
+            "energy_total kept the exact pre-outage figure after the push",
+            outage_sensors["energy_total"].native_value == energy_before,
+            f"{outage_sensors['energy_total'].native_value!r}",
+        )
+        check(
+            "gpu_cost_total kept the exact pre-outage figure after the push",
+            outage_sensors["gpu_cost_total"].native_value == gpu_cost_before,
+            f"{outage_sensors['gpu_cost_total'].native_value!r}",
+        )
+        check(
+            "cost_total kept the exact pre-outage figure after the push",
+            outage_sensors["cost_total"].native_value == cost_before,
+            f"{outage_sensors['cost_total'].native_value!r}",
+        )
+        check(
+            "cost_per_100k kept the exact pre-outage ratio after the push",
+            math.isclose(
+                outage_sensors["cost_per_100k_tokens"].native_value, ratio_before, rel_tol=1e-9
+            ),
+            f"{outage_sensors['cost_per_100k_tokens'].native_value!r}",
+        )
+        check(
+            "connection still reports 'unreachable' after the price push",
+            outage_sensors["connection"].available
+            and outage_sensors["connection"].native_value == "unreachable",
+            f"available={outage_sensors['connection'].available} value={outage_sensors['connection'].native_value!r}",
+        )
+        for key in NON_RETAINED:
+            check(
+                f"{key}: stays unavailable through the price push (no resurrection)",
+                not outage_sensors[key].available,
+                f"available={outage_sensors[key].available}",
+            )
+
+        # Recovery: the pushed price must survive (every successful poll
+        # copies it onto the snapshot) and price the fresh window.
+        coord._api = live_api
+        await coord.async_refresh()
+        check(
+            "recovery poll succeeds",
+            coord.last_update_success and coord.data is not None,
+        )
+        check(
+            "recovery re-bases: no energy was integrated across the outage gap",
+            coord.data.energy_kwh == energy_before,
+            f"energy={coord.data.energy_kwh!r}",
+        )
+        check(
+            "the price pushed during the outage survives recovery",
+            coord.data.price_per_kwh == PRICE_PUSH_OUTAGE,
+            f"price={coord.data.price_per_kwh!r}",
+        )
+        # The next window accrues at the price pushed during the outage.
+        clock.advance(FAKE_HOUR)
+        await coord.async_refresh()
+        kwh = coord.data.gpu_power_w * FAKE_HOUR / 3_600_000.0
+        check(
+            "the fresh window accrues energy on top of the retained total",
+            math.isclose(coord.data.energy_kwh, energy_before + kwh, rel_tol=1e-9),
+            f"energy={coord.data.energy_kwh!r}",
+        )
+        check(
+            "cost accrues at the price pushed during the outage",
+            math.isclose(
+                coord.data.gpu_cost_total, cost_before + kwh * PRICE_PUSH_OUTAGE, rel_tol=1e-9
+            ),
+            f"cost={coord.data.gpu_cost_total!r}",
         )
     finally:
         # --- cleanup ---------------------------------------------------------------

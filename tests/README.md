@@ -4,7 +4,8 @@ End-to-end harnesses for the `strata_monitor` integration. They drive the real
 Home Assistant machinery, against the mock Strata server or (where exact
 fixtures are needed) against stubbed telemetry, so they catch regressions in
 the config / options flows, the persisted energy / cost totals, and outage
-retention that a syntax check would miss.
+retention -- including the price-push availability flicker -- that a syntax
+check would miss.
 
 These are **not** pytest suites and do not run on the host: they import
 `homeassistant` and the integration from `/config`, which only exist inside the
@@ -96,8 +97,18 @@ done
   persisted totals are untouched by the failed poll, the sensors built against
   the real coordinator keep their exact pre-outage figures, and recovery
   re-bases the energy window (no integration across the gap) before the next
-  window accrues normally on top. Uses a synthetic entry id
-  (`01ARZ3NDEKTSV4RRFFQ69G5FE`) and a throwaway temp config directory.
+  window accrues normally on top. Part three is the price-entity regression:
+  with a price entity configured, a price push while connected still re-prices
+  the snapshot and notifies listeners immediately, while a price push during
+  an outage re-prices the snapshot without flipping the poll outcome -- the
+  push used to go through `async_set_updated_data`, which forced
+  `last_update_success` back to True and resurrected every non-retained
+  sensor with its stale pre-outage reading, on the price entity's ~15-minute
+  update cadence (exactly the flicker users reported) -- and the pushed price
+  survives recovery and prices the fresh window. Uses synthetic entry ids
+  (`01ARZ3NDEKTSV4RRFFQ69G5FE` for parts one and two,
+  `01ARZ3NDEKTSV4RRFFQ69G5FA` for part three) and throwaway temp config
+  directories.
 
 - **`test_external_power.py`** -- the optional external power sensor
   (issue #10), against the real `Store` / `DataUpdateCoordinator` machinery

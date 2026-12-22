@@ -238,6 +238,17 @@ class StrataDataUpdateCoordinator(DataUpdateCoordinator[StrataData]):
 
         The change is pushed to the sensors immediately, so cost figures
         track the price entity instead of waiting for the next poll.
+
+        This must not go through async_set_updated_data: that forces
+        last_update_success back to True, resurrecting every non-retained
+        sensor with its stale pre-outage reading while the server is
+        offline -- until the next failed poll flips them unavailable
+        again. A price entity that updates on a slow cadence (electricity
+        prices move every ~15 minutes) made the dashboard flicker between
+        "unavailable" and stale values during an outage. Notifying the
+        listeners directly keeps availability pinned to whatever the last
+        poll decided, while the snapshot still picks up the new price for
+        the next accrual window.
         """
         new_price = _price_from_state(event.data.get("new_state"))
         if new_price == self._price_per_kwh:
@@ -245,7 +256,7 @@ class StrataDataUpdateCoordinator(DataUpdateCoordinator[StrataData]):
         self._price_per_kwh = new_price
         if self.data is not None:
             self.data.price_per_kwh = new_price
-            self.async_set_updated_data(self.data)
+            self.async_update_listeners()
 
     @property
     def device_info(self) -> dict[str, Any]:
