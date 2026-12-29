@@ -175,15 +175,21 @@ class StrataMonitorSectionStrategy extends HTMLElement {
 /** Dropdown presets for the history window (hours). */
 const HOUR_PRESETS = [6, 12, 24, 48, 72, 168];
 
+/** Normalise a section config to the fixed shape the editor renders from.
+ *  Both setConfig() and fire() run through here so they produce
+ *  byte-identical JSON — that is what lets setConfig() recognise HA's echo
+ *  of a config it just received and skip rebuilding the DOM. */
+const normalizeConfig = (config) => ({
+  type: config.type,
+  title: typeof config.title === "string" ? config.title : "",
+  entries: Array.isArray(config.entries) ? [...config.entries] : undefined,
+  show_history: config.show_history !== false,
+  history_hours: config.history_hours || 24,
+});
+
 class StrataMonitorSectionEditor extends HTMLElement {
   setConfig(config) {
-    const next = {
-      type: config.type,
-      title: typeof config.title === "string" ? config.title : "",
-      entries: Array.isArray(config.entries) ? [...config.entries] : undefined,
-      show_history: config.show_history !== false,
-      history_hours: config.history_hours || 24,
-    };
+    const next = normalizeConfig(config);
     // HA can re-send the config we already show; rebuilding the DOM on
     // every setConfig would drop focus from a text field mid-typing.
     if (JSON.stringify(next) !== JSON.stringify(this._config)) {
@@ -318,6 +324,12 @@ class StrataMonitorSectionEditor extends HTMLElement {
           return name ? { entry: id, name } : id;
         });
       }
+      // Remember what we fired, normalised, so that when HA echoes this
+      // config back through setConfig() the guard there matches and skips
+      // the DOM rebuild — that rebuild is what was stealing focus from the
+      // field being typed into. The preview still updates (HA re-fires
+      // config-changed upward); only the editor's own DOM stays put.
+      this._config = normalizeConfig(out);
       this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: out } }));
     };
 
