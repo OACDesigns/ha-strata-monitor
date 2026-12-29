@@ -136,3 +136,7 @@ done
   external-power harnesses use synthetic ULID-shaped entry ids
   (`01ARZ3NDEKTSV4RRFFQ69G5FA`-`FE`) and write their store files to a throwaway
   temp directory, never to the live `.storage/`.
+- The optional dashboard section is not covered here: it is a front-end module
+  with its own host-side Deno harness (`dashboard/test-section-strategy.mjs`,
+  no Home Assistant needed), documented in the main README's
+  [Dashboard section](../README.md#dashboard-section).
