@@ -35,10 +35,11 @@ its telemetry as HA sensors.
   are persisted per config entry and keep counting across Home Assistant
   restarts and entry reloads; a **Reset totals** button zeroes them
   whenever you want a fresh baseline.
-- **Dashboard section** *(optional)* — a single Lovelace section that puts
-  costs, energy, GPU power and throughput — plus history graphs — for every
-  server in one place; it discovers the entities automatically and works with
-  any number of servers (see [Dashboard section](#dashboard-section)).
+- **Dashboard section** *(optional)* — a single Lovelace section with
+  colourful tiles for the live statistics and history charts (decode rate,
+  tokens per day, cost per day) for every server in one place; it discovers
+  the entities automatically and works with any number of servers (see
+  [Dashboard section](#dashboard-section)).
 
 All data is polled from Strata's local HTTP API on your LAN. No cloud, no
 external dependencies.
@@ -258,12 +259,15 @@ the energy already counted.
 ## Dashboard section
 
 Strata Monitor ships an optional **Lovelace dashboard section** that puts the
-whole picture — costs, energy, GPU power and throughput — into one section for
-every configured Strata server, with history graphs of the lifetime counters
-over a window you choose. It is an *Automatic section* strategy: it finds the
-integration's entities from the entity registry (platform `strata_monitor`), so
-it works with any number of servers without hand-wiring entity ids and keeps
-up as entities appear and disappear.
+whole picture into one section for every configured Strata server: colourful
+`tile` cards for the at-a-glance statistics (connection, model, costs, energy,
+GPU power / load / temperature, memory, request rates, queue), plus three
+`statistics-graph` cards — a decode-rate line chart over a window you choose,
+and tokens-per-day and cost-per-day bar charts covering the current month. It
+is an *Automatic section* strategy: it finds the integration's entities from
+the entity registry (platform `strata_monitor`), so it works with any number
+of servers without hand-wiring entity ids and keeps up as entities appear and
+disappear.
 
 ### Installing
 
@@ -294,20 +298,24 @@ are set.
 | --- | --- | --- |
 | `title` | `Strata Monitor` | The section's main heading |
 | `entries` | *(all servers)* | Which servers to show. Each item is a config-entry id, an entry title, or `{ entry, name }` — `name` overrides that server's heading. Leave it out to show every server |
-| `show_history` | `true` | Include the history graphs |
-| `history_hours` | `24` | Hours of history the graphs cover |
+| `show_history` | `true` | Include the charts |
+| `history_hours` | `24` | Window of the decode-rate line chart; the tokens-per-day and cost-per-day bar charts always cover about a month |
 
 Selecting two or more servers gives each its own heading; a single server only
 gets a heading when you give it a `name`. The editor in the dashboard is a
 visual form (title field, a checkbox and a display-name field per server, a
-history toggle and a hours dropdown), so you never have to hand-write this
+charts toggle and a hours dropdown), so you never have to hand-write this
 YAML.
 
 ### Testing the section
 
-The section's generation logic — heading and per-server display names, the
-`entries` allow-list, the history window and the title override — is covered by
-a host-side Deno harness that needs no Home Assistant:
+The section's generation logic — the tile layout, heading and per-server
+display names, the `entries` allow-list, the chart windows and the title
+override — is covered by a host-side Deno harness that needs no Home
+Assistant. It also drives the section editor through its `setConfig` / `hass`
+lifecycle, so the focus-safe rebuild behaviour is covered too (HA hands out a
+fresh `hass` object on every state update; the editor's DOM must only be
+rebuilt on genuine config changes, never on a `hass` re-assignment):
 
 ```bash
 deno run --allow-read dashboard/test-section-strategy.mjs

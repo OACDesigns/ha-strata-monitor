@@ -1,10 +1,12 @@
 /**
  * Strata Monitor — Lovelace "Automatic section" strategy.
  *
- * Generates ONE grid section covering costs, energy, GPU power, memory and
- * throughput for every configured Strata server. Entities are discovered
- * from the entity registry (platform == strata_monitor), so the section
- * works for any number of servers without hand-wiring entity ids.
+ * Generates ONE grid section for every configured Strata server: colourful
+ * `tile` cards for the at-a-glance statistics, plus three
+ * `statistics-graph` cards — a decode-rate line chart and tokens-per-day
+ * and cost-per-day bar charts over the current month. Entities are
+ * discovered from the entity registry (platform == strata_monitor), so
+ * the section works for any number of servers without hand-wiring ids.
  *
  * Install: copy this file to <config>/www/community/strata-monitor/,
  * add it as a Lovelace resource (module), then in a sections view create
@@ -17,42 +19,78 @@
  *                          item is a config entry id, an entry title, or
  *                          { entry, name } where name overrides the
  *                          per-server heading; absent means all servers
- *   show_history   (bool,  default true)  include the history graphs
- *   history_hours  (int,   default 24)    time window for the graphs
+ *   show_history   (bool,  default true)  include the charts
+ *   history_hours  (int,   default 24)    window of the decode-rate line
+ *                          chart; the bar charts always cover ~a month
  */
 
 const DOMAIN = "strata_monitor";
 const TYPE = "strata-monitor";
 
-/** Sensor keys shown as value cards, in display order. */
-const OVERVIEW_KEYS = [
-  "connection",
-  "model",
-  "gpu_name",
-  "model_loaded", // binary sensor
-  "cost_total",
-  "cost_per_100k_tokens",
-  "gpu_cost_total",
-  "energy_total",
-  "gpu_power",
-  "gpu_util",
-  "gpu_temp",
-  "vram_used",
-  "ram_used",
-  "decode_rate",
-  "prefill_rate",
-  "active_requests",
-  "queued_requests",
+/** Chart series colours: green lines, blue bars. */
+const LINE_COLOR = "#43a047";
+const BAR_COLOR = "#1976d2";
+/** The per-day bar charts cover roughly the current month. */
+const MONTH_DAYS = 31;
+
+/**
+ * Statistics shown as colourful `tile` cards, in display order. Each entry
+ * carries a concise icon and colour: green for healthy / throughput,
+ * purple for identity, orange for money, amber for hardware load, red for
+ * heat, teal for memory, blue for the request queue.
+ */
+const TILES = [
+  { key: "connection", icon: "mdi:check-network-outline", color: "#43a047" },
+  { key: "model", icon: "mdi:brain", color: "#7e57c2" },
+  { key: "gpu_name", icon: "mdi:expansion-card", color: "#7e57c2" },
+  { key: "model_loaded", icon: "mdi:check-circle", color: "#43a047" }, // binary sensor
+  { key: "cost_total", icon: "mdi:cash-multiple", color: "#f57c00" },
+  { key: "cost_per_100k_tokens", icon: "mdi:tag", color: "#f57c00" },
+  { key: "gpu_cost_total", icon: "mdi:cash", color: "#f57c00" },
+  { key: "energy_total", icon: "mdi:leaf", color: "#43a047" },
+  { key: "gpu_power", icon: "mdi:flash", color: "#ffb300" },
+  { key: "gpu_util", icon: "mdi:gauge", color: "#ffb300" },
+  { key: "gpu_temp", icon: "mdi:thermometer", color: "#e53935" },
+  { key: "vram_used", icon: "mdi:memory", color: "#26a69a" },
+  { key: "ram_used", icon: "mdi:chip", color: "#26a69a" },
+  { key: "decode_rate", icon: "mdi:speedometer", color: "#43a047" },
+  { key: "prefill_rate", icon: "mdi:speedometer-medium", color: "#43a047" },
+  { key: "active_requests", icon: "mdi:counter", color: "#42a5f5" },
+  { key: "queued_requests", icon: "mdi:tray-full", color: "#42a5f5" },
 ];
 
-/** History graphs: [title, sensor keys]. */
-const GRAPHS = [
-  ["Total cost", ["cost_total"]],
-  ["GPU energy used", ["energy_total"]],
-  ["GPU power", ["gpu_power"]],
-  ["GPU load & temperature", ["gpu_util", "gpu_temp"]],
-  ["Token rates", ["decode_rate", "prefill_rate"]],
-  ["Requests", ["active_requests", "queued_requests"]],
+/**
+ * History charts, one set per server. `windowed` charts follow the
+ * history_hours option; the day bars are pinned to ~a month. The rate and
+ * monetary sensors carry their own units, so no `unit` is set here and the
+ * card falls back to each entity's metadata unit.
+ */
+const CHARTS = [
+  {
+    key: "decode_rate",
+    title: "Decode rate",
+    chart_type: "line",
+    period: "5minute",
+    stat_types: ["mean"],
+    color: LINE_COLOR,
+    windowed: true,
+  },
+  {
+    key: "output_tokens_total",
+    title: "Tokens per day",
+    chart_type: "bar",
+    period: "day",
+    stat_types: ["change"],
+    color: BAR_COLOR,
+  },
+  {
+    key: "cost_total",
+    title: "Cost per day",
+    chart_type: "bar",
+    period: "day",
+    stat_types: ["change"],
+    color: BAR_COLOR,
+  },
 ];
 
 class StrataMonitorSectionStrategy extends HTMLElement {
@@ -71,6 +109,9 @@ class StrataMonitorSectionStrategy extends HTMLElement {
   static async generate(config, hass) {
     const showHistory = config.show_history !== false;
     const hours = config.history_hours || 24;
+    // statistics-graph windows are day-based: map the hours option onto
+    // whole days (24h -> 1 day).
+    const lineDays = Math.max(1, Math.ceil(hours / 24));
     const title = (config.title || "").trim() || "Strata Monitor";
     // Optional allow-list of server instances: entry ids, entry titles, or
     // { entry, name } objects (name overrides the per-server heading).
@@ -109,7 +150,7 @@ class StrataMonitorSectionStrategy extends HTMLElement {
 
     // entry_id -> sensor key -> { entity_id, name }
     const byEntry = {};
-    const all = {}; // sensor key -> [entity_id, ...] across selected entries
+    const keys = new Set([...TILES.map((t) => t.key), ...CHARTS.map((c) => c.key)]);
     for (const reg of registry) {
       if (reg.platform !== DOMAIN || reg.disabled_by) continue;
       const uid = reg.unique_id;
@@ -120,9 +161,8 @@ class StrataMonitorSectionStrategy extends HTMLElement {
       const entryId = rest.slice(0, dash);
       if (!selectedIds.has(entryId)) continue;
       const key = rest.slice(dash + 1);
-      if (!OVERVIEW_KEYS.includes(key) && !GRAPHS.some(([, keys]) => keys.includes(key))) continue;
+      if (!keys.has(key)) continue;
       (byEntry[entryId] ||= {})[key] = { entity_id: reg.entity_id, name: reg.name || reg.original_name };
-      (all[key] ||= []).push(reg.entity_id);
     }
 
     const entryIds = Object.keys(byEntry);
@@ -149,29 +189,38 @@ class StrataMonitorSectionStrategy extends HTMLElement {
       if (multi || names[entryId]) {
         cards.push({ type: "heading", heading: names[entryId] || titles[entryId] || entryId });
       }
-      for (const key of OVERVIEW_KEYS) {
-        const ent = found[key];
+      for (const tile of TILES) {
+        const ent = found[tile.key];
         if (!ent) continue;
-        if (key === "model_loaded") {
-          cards.push({ type: "entity", entity: ent.entity_id, name: ent.name });
-        } else {
-          cards.push({ type: "sensor", entity: ent.entity_id, name: ent.name });
-        }
+        cards.push({
+          type: "tile",
+          entity: ent.entity_id,
+          name: ent.name,
+          icon: tile.icon,
+          color: tile.color,
+        });
       }
-    }
-
-    if (showHistory) {
-      for (const [title, keys] of GRAPHS) {
-        const entities = keys.flatMap((k) => all[k] || []);
-        if (entities.length === 0) continue;
-        cards.push({ type: "history-graph", entities, hours_to_show: hours, title });
+      if (showHistory) {
+        for (const chart of CHARTS) {
+          const ent = found[chart.key];
+          if (!ent) continue; // a missing counter simply skips its chart
+          cards.push({
+            type: "statistics-graph",
+            title: chart.title,
+            entities: [{ entity: ent.entity_id, color: chart.color }],
+            chart_type: chart.chart_type,
+            period: chart.period,
+            stat_types: chart.stat_types,
+            days_to_show: chart.windowed ? lineDays : MONTH_DAYS,
+            hide_legend: true,
+          });
+        }
       }
     }
 
     return { type: "grid", title, cards };
   }
 }
-
 /** Dropdown presets for the history window (hours). */
 const HOUR_PRESETS = [6, 12, 24, 48, 72, 168];
 
@@ -198,12 +247,16 @@ class StrataMonitorSectionEditor extends HTMLElement {
     }
   }
 
-  // HA assigns `hass` (the same object on every state update); render once
-  // when it first arrives.
+  // HA hands out a fresh `hass` object on every state update — it does not
+  // reuse one — so "same object" cannot mean "nothing changed". `hass` is
+  // only used for the one-time registry lookup in _render(); rebuilding the
+  // DOM on every assignment would tear down the inputs mid-typing and
+  // steal focus. The DOM is built once, when both config and hass are
+  // present, and rebuilt only when the config genuinely changes.
   set hass(hass) {
-    if (this._hass === hass) return;
+    const fresh = this._hass !== hass;
     this._hass = hass;
-    this._render();
+    if (fresh && this._config && !this._rendered && !this._rendering) this._render();
   }
 
   get hass() {
@@ -211,7 +264,8 @@ class StrataMonitorSectionEditor extends HTMLElement {
   }
 
   async _render() {
-    if (!this._config || !this._hass) return;
+    if (!this._config || !this._hass || this._rendering) return;
+    this._rendering = true;
     const config = this._config;
     let strataEntries = [];
     try {
@@ -296,11 +350,14 @@ class StrataMonitorSectionEditor extends HTMLElement {
         <div class="sm-row">
           ${checkbox("show-history", "", config.show_history, "Show history charts")}
         </div>
-        <div class="sm-row">
-          <span class="sm-label">Hours of history</span>
-          ${has("ha-select")
-            ? `<ha-select id="hours-select"></ha-select>`
-            : `<input type="number" id="hours-native" class="sm-native-input" min="1" max="8760" value="${hours}" style="width:6em" aria-label="Hours of history" />`}
+        <div class="sm-stack">
+          <div class="sm-row">
+            <span class="sm-label">Hours of history</span>
+            ${has("ha-select")
+              ? `<ha-select id="hours-select"></ha-select>`
+              : `<input type="number" id="hours-native" class="sm-native-input" min="1" max="8760" value="${hours}" style="width:6em" aria-label="Hours of history" />`}
+          </div>
+          <div class="sm-hint">Sets the decode-rate chart's window; the tokens-per-day and cost-per-day bar charts always cover about a month.</div>
         </div>
       </div>`;
 
@@ -359,6 +416,11 @@ class StrataMonitorSectionEditor extends HTMLElement {
     } else {
       this.querySelector("#hours-native")?.addEventListener("change", fire);
     }
+
+    // The DOM is in place: later hass assignments (fresh object, every
+    // state update) must not tear it down again.
+    this._rendered = true;
+    this._rendering = false;
   }
 }
 
@@ -376,6 +438,6 @@ window.customStrategies.push({
   strategyType: "section",
   name: "Strata Monitor",
   description:
-    "Costs, energy, GPU power and throughput for your Strata servers, in one section.",
+    "Colourful tiles for the live statistics plus history charts — decode rate, tokens per day, cost per day — for your Strata servers, in one section.",
   documentationURL: "https://github.com/OACDesigns/ha-strata-monitor",
 });
