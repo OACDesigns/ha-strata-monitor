@@ -1,15 +1,15 @@
 ---
 name: Release
-description: Cut a release of strata_monitor - bump the manifest version (semver from the commits since the last tag), commit it on main, create the matching v-tag, push, and prep the GitHub release. Use when asked to "release", "bump the version", "tag a release", or "prepare v0.x.y".
+description: Cut a release of strata_monitor - bump the manifest version (semver from the commits since the last tag), commit it on main, create the matching v-tag, push, and publish the GitHub release with gh. Use when asked to "release", "bump the version", "tag a release", or "publish v0.x.y".
 ---
 
 # Release
 
 This skill is the maintainer-approved exception to AGENTS.md rule 4 ("the
 agent never pushes, merges, tags, or releases"): it may bump, commit on
-`main`, tag, and push — but only when the user explicitly asks for a
-release, and never without approving the version first. It never merges
-`dev` and never creates the GitHub release itself (no `gh` CLI, no token).
+`main`, tag, push, and publish the GitHub release — but only when the user
+explicitly asks for a release, and never without approving the version
+first. It never merges `dev`.
 
 ## Steps
 
@@ -73,29 +73,31 @@ git tag -a vX.Y.Z -m "strata_monitor vX.Y.Z"
 git push origin main && git push origin vX.Y.Z
 ```
 
-If it fails (this host currently has no SSH key for GitHub — expect
-`Permission denied (publickey)`), do not retry or fiddle with remotes.
-Print the exact commands for the maintainer to run from a terminal that has
-the key, and stop.
+If it fails, do not retry or fiddle with remotes. Print the exact commands
+for the maintainer to run, and stop.
 
-### 7. Prep the GitHub release
+### 7. Publish the GitHub release
 
-Draft release notes from the commit subjects since the last tag, grouped by
-type (feat / fix / docs / chore), one line each, skipping merge commits.
-Show the draft to the user, then hand them the command (there is no `gh`
-CLI on this host):
+`gh` is installed and authenticated on this host (account `OACDesigns`,
+`repo` scope). Draft release notes from the commit subjects since the last
+tag — skip the bump commit itself and merge commits — grouped by type
+(feat / fix / docs / chore), one line each, plus a compare link:
 
 ```bash
-gh release create vX.Y.Z --generate-notes
-# or, with the drafted notes:
 gh release create vX.Y.Z --notes "<draft>"
 ```
+
+Verify with `gh release view vX.Y.Z` and report the release URL. If `gh`
+is missing or unauthenticated, fall back to printing the draft notes and
+the command for the maintainer to run.
 
 ## Rules
 
 - Never bump without explicit user approval of the version number.
 - Never force-push, delete tags, or rewrite history — if state is wrong,
   stop and report.
-- Never create the GitHub release; only prep the notes and the command.
+- Publish the GitHub release only after the step-2 version approval; if
+  `gh` fails, report and hand over the draft notes and the command instead
+  of retrying.
 - If any step fails midway, report exactly what was and wasn't done so the
   maintainer can finish or clean up.
