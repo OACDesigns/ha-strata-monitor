@@ -121,6 +121,14 @@ These are settled; implement new work consistently with them.
   `marketplace_repository` + `config_flow_start`, Settings → Marketplace,
   HA 2026.11+); the HACS badge and the manual-install fallback are kept.
   The README also carries the AI-assistance note (issue #4 requirement).
+- **Dashboard section editor is focus-safe.** The section builds its DOM
+  once and rebuilds only when the config *genuinely* changes (guards in
+  `dashboard/strata-monitor-section.js`). HA hands out a fresh `hass`
+  object on every state update, so object identity never means "nothing
+  changed" — rebuilding on every assignment tore down focused inputs
+  mid-typing. `fire()` records the fired config in `this._config` so HA's
+  echoed `setConfig()` is absorbed by the guard instead of triggering a
+  rebuild. Never reintroduce a rebuild-on-`hass` path.
 
 ## Dev stack
 
@@ -136,6 +144,13 @@ docker compose up -d --build
 - The integration and the tests are bind-mounted read-only
   (`/config/custom_components/strata_monitor`, `/tests`); edits on the host
   are picked up, but HA must be restarted to load new integration code.
+- The dashboard module is bind-mounted the same way
+  (`./dashboard` → `/config/www/community/strata-monitor`), so host edits to
+  `dashboard/strata-monitor-section.js` are live in the container
+  immediately — no `docker compose cp`. The browser still caches `/local/`
+  assets, so after an edit bump the resource `?v=` in
+  `.storage/lovelace_resources` (or hard-reload), as the README's Caching
+  note describes.
 - **Docker Desktop (macOS) gotcha:** bind mounts can go stale and appear
   empty inside the container after host-side edits. If a file "is missing"
   in the container, `docker compose restart homeassistant` re-establishes
@@ -188,6 +203,20 @@ everything passed. Harness conventions (mirror these in new harnesses):
 - Syntax-check on the host first (`python3 -m py_compile ...`), then run in
   the container.
 
+The dashboard section's front-end harness lives in `dashboard/`, not
+`tests/`, and runs **on the host** — the HA image has no JS runtime:
+
+```bash
+deno run --allow-read dashboard/test-section-strategy.mjs
+```
+
+Deno 2.x is installed on this host (`/usr/local/bin/deno`). The harness
+drives the section strategy and the editor's `setConfig`/`hass` lifecycle
+(40 checks) and exits `0` only if everything passed. Run it alongside the
+Python harnesses for any change under `dashboard/`. It is the one harness
+that cannot follow the container pattern above — front-end code has no
+runtime inside the HA image.
+
 ## Verification aids
 
 - **State history / live behaviour:** query the recorder inside the HA
@@ -197,10 +226,13 @@ everything passed. Harness conventions (mirror these in new harnesses):
    WHERE m.entity_id LIKE '%strata%' ORDER BY m.entity_id, st.last_updated_ts DESC`
   from `/config/home-assistant_v2.db`. This is how retention, persistence
   and recovery were verified live.
-- There is **no long-lived HA API token** and no browser login available to
-  the agent; anything needing the UI (button presses, adding entries) is
-  verified through the recorder DB, the `.storage/` files, or by asking the
-  maintainer to act.
+- There is **no long-lived HA API token** for the agent; anything needing
+  authenticated API calls is verified through the recorder DB, the
+  `.storage/` files, or by asking the maintainer to act. The **in-app
+  browser** *is* available and can open the local dev stack
+  (http://localhost:8123) — the dashboard redesign was browser-verified in
+  view and edit modes this way — so front-end behaviour can be checked
+  directly.
 - `py_compile` on the host catches syntax errors instantly; the container run
   is the real check.
 
@@ -209,9 +241,11 @@ everything passed. Harness conventions (mirror these in new harnesses):
 1. Work on `dev`; keep `main` untouched.
 2. One logical change per commit, conventional-commit style, `Fixes #N` when
    closing an issue.
-3. All test harnesses green before committing behaviour changes; add a
-   new harness (or extend an existing one) for new behaviour — see
-   `tests/README.md`, which must be updated in the same commit.
+3. All test harnesses green before committing behaviour changes — the five
+   Python harnesses (container) and the Deno harness for `dashboard/`
+   (host; see Testing); add a new harness (or extend an existing one) for
+   new behaviour — see `tests/README.md`, which must be updated in the
+   same commit.
 4. Verify live behaviour through the dev stack when the change is
    user-visible.
 5. Stop there: hand the maintainer the push / merge steps; tagging and
