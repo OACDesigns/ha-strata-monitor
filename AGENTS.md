@@ -41,8 +41,9 @@ custom_components/strata_monitor/   the integration (HA loads it from here)
   const.py           DOMAIN, config keys, defaults, STORAGE_VERSION, etc.
   strings.json       English source strings
   translations/en.json   MUST stay byte-identical in content to strings.json
-  manifest.json      version 0.1.0, iot_class local_polling
+  manifest.json      integration metadata (version, iot_class local_polling)
   brand/             icons
+dashboard/           Lovelace "Automatic section" strategy + Deno harness
 mock/server.py       mock Strata server for the dev stack
 tests/               harnesses (see "Testing" below)
 README.md            user-facing docs (install via marketplace / HACS / manual)
@@ -62,16 +63,16 @@ docker-compose.yml   dev stack: HA 2026.12.2 + mock-strata
 3. **Close GitHub issues via commits, never by hand:** reference them in the
    commit message (`Fixes #N`). The maintainer pushes; the issues close on
    push to the default branch.
-4. **The agent never pushes, merges, tags, or releases.** Commit on `dev`
-   only. The maintainer runs `git push`, the `dev` → `main` merge,
-   `git tag vX.Y.Z`, and `gh release create` himself. There is no `gh` CLI on
-   the host and no long-lived HA token — use the GitHub REST API via web
-   fetch for repo queries when needed.
+4. **The agent never pushes, merges, tags, or releases** outside the
+   `/release` skill. Commit on `dev` only; the maintainer runs `git push`
+   and the `dev` → `main` merge. A `gh` CLI **is** installed and
+   authenticated on this host (account `OACDesigns`, `repo` scope) — use it
+   for repo queries and releases when needed.
    **Exception:** the `/release` skill (`.opencode/skills/release/`) is the
-   agreed path for tagging. It may bump the manifest, commit on `main`, and
-   create + push the `vX.Y.Z` tag — but only when the user explicitly asks
-   for a release and has approved the version; it never merges `dev` or
-   creates the GitHub release itself.
+   agreed path for tagging and releasing. It may bump the manifest, commit
+   on `main`, create + push the `vX.Y.Z` tag, and publish the GitHub
+   release with `gh` — but only when the user explicitly asks for a release
+   and has approved the version. It never merges `dev`.
 5. **Tests must run for collaborators with no special access:** everything a
    harness needs lives in the repo and runs inside the HA container via
    `docker compose`. No sensitive info, no host-specific paths, no network
@@ -148,7 +149,7 @@ docker compose up -d --build
 
 ## Testing
 
-Four harnesses in `tests/`, **not** pytest — they import `homeassistant` and
+Five harnesses in `tests/`, **not** pytest — they import `homeassistant` and
 the integration from `/config`, which only exist inside the HA container:
 
 ```bash
@@ -156,6 +157,7 @@ docker compose exec -T homeassistant python3 /tests/test_options_flow.py
 docker compose exec -T homeassistant python3 /tests/test_pricing_schema.py
 docker compose exec -T homeassistant python3 /tests/test_persistence.py
 docker compose exec -T homeassistant python3 /tests/test_retention.py
+docker compose exec -T homeassistant python3 /tests/test_external_power.py
 # or all of them:
 for f in tests/test_*.py; do
   docker compose exec -T homeassistant python3 "/tests/$(basename "$f")" || exit 1
@@ -207,9 +209,10 @@ everything passed. Harness conventions (mirror these in new harnesses):
 1. Work on `dev`; keep `main` untouched.
 2. One logical change per commit, conventional-commit style, `Fixes #N` when
    closing an issue.
-3. All four test harnesses green before committing behaviour changes; add a
+3. All test harnesses green before committing behaviour changes; add a
    new harness (or extend an existing one) for new behaviour — see
    `tests/README.md`, which must be updated in the same commit.
 4. Verify live behaviour through the dev stack when the change is
    user-visible.
-5. Stop there: hand the maintainer the push / merge / tag / release steps.
+5. Stop there: hand the maintainer the push / merge steps; tagging and
+   releasing go through the `/release` skill, and only on explicit request.
