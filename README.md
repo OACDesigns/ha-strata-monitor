@@ -35,6 +35,11 @@ its telemetry as HA sensors.
   are persisted per config entry and keep counting across Home Assistant
   restarts and entry reloads; a **Reset totals** button zeroes them
   whenever you want a fresh baseline.
+- **Dashboard section** *(optional)* — a single Lovelace section with
+  colourful tiles for the live statistics and history charts (decode rate,
+  tokens per day, cost per day) for every server in one place; it discovers
+  the entities automatically and works with any number of servers (see
+  [Dashboard section](#dashboard-section)).
 
 All data is polled from Strata's local HTTP API on your LAN. No cloud, no
 external dependencies.
@@ -250,6 +255,73 @@ price and not wanting the old rate folded into the running average.
 Without any price configured, the energy sensor still accumulates while
 the monetary sensors stay `unknown` — set a price and they pick up from
 the energy already counted.
+
+## Dashboard section
+
+Strata Monitor ships an optional **Lovelace dashboard section** that puts the
+whole picture into one section for every configured Strata server: colourful
+`tile` cards for the at-a-glance statistics (connection, model, costs, energy,
+GPU power / load / temperature, memory, request rates, queue), plus three
+`statistics-graph` cards — a decode-rate line chart over a window you choose,
+and tokens-per-day and cost-per-day bar charts covering the current month. It
+is an *Automatic section* strategy: it finds the integration's entities from
+the entity registry (platform `strata_monitor`), so it works with any number
+of servers without hand-wiring entity ids and keeps up as entities appear and
+disappear.
+
+### Installing
+
+The section is a front-end module, so it is deployed separately from the
+integration — the Marketplace / HACS install only places the integration under
+`custom_components/` and does not carry the dashboard file:
+
+1. Copy `dashboard/strata-monitor-section.js` into your Home Assistant
+   `config/www/community/strata-monitor/` directory.
+2. Add it as a Lovelace **module** resource with URL
+   `/local/community/strata-monitor/strata-monitor-section.js` (open your
+   dashboard in edit mode and use its **Resources** panel, or
+   **Settings → Lovelace Dashboard → Resources** on older builds), then save.
+3. On a dashboard that uses a **sections** view, enter edit mode, add a section
+   and pick **Strata Monitor** under *Community sections*.
+
+> **Caching:** Home Assistant serves `/local/` assets with long cache headers.
+> After editing the module, bump the resource URL (append `?v=2`, `?v=3`, …)
+> and hard-reload the dashboard (Cmd/Ctrl-Shift-R) so the browser loads the new
+> code instead of the cached copy.
+
+### Section options
+
+Every option is optional — the section renders with sensible defaults when none
+are set.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `title` | `Strata Monitor` | The section's main heading |
+| `entries` | *(all servers)* | Which servers to show. Each item is a config-entry id, an entry title, or `{ entry, name }` — `name` overrides that server's heading. Leave it out to show every server |
+| `show_history` | `true` | Include the charts |
+| `history_hours` | `24` | Window of the decode-rate line chart; the tokens-per-day and cost-per-day bar charts always cover about a month |
+
+Selecting two or more servers gives each its own heading; a single server only
+gets a heading when you give it a `name`. The editor in the dashboard is a
+visual form (title field, a checkbox and a display-name field per server, a
+charts toggle and a hours dropdown), so you never have to hand-write this
+YAML.
+
+### Testing the section
+
+The section's generation logic — the tile layout, heading and per-server
+display names, the `entries` allow-list, the chart windows and the title
+override — is covered by a host-side Deno harness that needs no Home
+Assistant. It also drives the section editor through its `setConfig` / `hass`
+lifecycle, so the focus-safe rebuild behaviour is covered too (HA hands out a
+fresh `hass` object on every state update; the editor's DOM must only be
+rebuilt on genuine config changes, never on a `hass` re-assignment):
+
+```bash
+deno run --allow-read dashboard/test-section-strategy.mjs
+```
+
+It prints one `PASS` / `FAIL` line per check and exits non-zero on any failure.
 
 ## Local testing
 
