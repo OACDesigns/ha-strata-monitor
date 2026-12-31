@@ -45,6 +45,10 @@ services:
       - ./custom_components/strata_monitor:/config/custom_components/strata_monitor:ro
       # Test harnesses, mounted read-only at /tests (see tests/README.md).
       - ./tests:/tests:ro
+      # Dashboard section module: bind-mounted into the named volume so
+      # host-side edits are live in the container while coding (the
+      # deployed copy under /config/www otherwise never updates).
+      - ./dashboard:/config/www/community/strata-monitor:ro
 
 volumes:
   ha-config:
